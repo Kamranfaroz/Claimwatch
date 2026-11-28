@@ -6,19 +6,9 @@ Code freeze: **Mon 30 Nov, 18:00 UTC = 11:30 PM IST**.
 
 ---
 
-## BLOCKING (Check-in A, remaining ~1 min)
-Deadline: **Sat 28 Nov, 14:30 UTC = 8:00 PM IST**
-
-### 1. Confirm Discord + Trap Pack location
-You already registered on Tally, configured Python 3.13 + Git, and saved the submission form (`https://tally.so/r/WJzRbk`).
-1. Join https://discord.gg/NG7Drqm2PT if you haven't already.
-2. Tell the agent whether it can move `agentware-trap-pack\` into `tests\trap_pack\`, and whether to start **M3**.
-
----
-
 ## BEFORE FREEZE
 
-### 3. Add your Gemini key (Check-in B)
+### 1. Add your Gemini key (Check-in B)
 Deadline: **Sun 29 Nov, 06:30 UTC = 12:00 PM IST**
 1. At https://aistudio.google.com, click **Get API key** and copy it.
 2. `.env.example` is now in the repo. Run:
@@ -34,10 +24,7 @@ Deadline: **Sun 29 Nov, 06:30 UTC = 12:00 PM IST**
 
 **It worked if:** the last command prints `.env`. Never paste a key into a chat or any other file.
 
-### 2. Confirm Trap Pack folder location (Check-in B)
-You added the official pack to `agentware-trap-pack\`. Tell the agent if it can move those files into `tests\trap_pack\`.
-
-### 4. Secret scan, then first push (Check-in C)
+### 3. Secret scan, then first push (Check-in C)
 Deadline: **Sun 29 Nov, 15:30 UTC = 9:00 PM IST**
 A committed secret disqualifies you.
 1. Run:

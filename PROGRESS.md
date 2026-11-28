@@ -1,23 +1,19 @@
 # PROGRESS.md
 
-## Current status: M2 complete (Keenable + Scholarly + Gemini/OpenAI-compat + fallback chain + cache/limiter)
+## Current status: M3 complete (firewall + policy gate + healing + archive + conflicts + safety tests)
 
 ### Done
-- M0: project skeleton, config, mock LLM, audit logger, CLI, smoke tests.
-- M1: Markdown citation extractor, isolated git workspace (`main` + `agent/heal-<ts>`), synthetic `sample_vault/`, mirrored `fixtures/`.
-- M2:
-  - Implemented `src/claimwatch/tools/rate_limit.py`: thread-safe rate limiter (`<= 5 req/s`, `<= 500 req/hr`), `DiskWebCache`, and `Retry-After` exponential backoff with jitter.
-  - Implemented `src/claimwatch/tools/keenable.py`: 3-tier `KeenableClient` (`keenable-keyed`, `keenable-keyless` `/public` with `X-Keenable-Title: ClaimWatch`, and `mock` / `fixture-fallback`), URL validation, and caching.
-  - Implemented `src/claimwatch/tools/scholarly.py`: keyless CrossRef + arXiv Atom search sharing the limiter and disk cache.
-  - Implemented `src/claimwatch/llm/gemini.py` (tool-less `google-genai`), `src/claimwatch/llm/openai_compat.py`, and `src/claimwatch/llm/router.py` (cache -> primary -> 429 backoff -> fallback model -> rule-based degraded mode, logging every switch).
-  - Wired M2 into `src/claimwatch/agent/loop.py` with cap checks (`MAX_LLM_CALLS`, `MAX_TOOL_CALLS`, `MAX_RUNTIME_SECONDS`).
-  - Added deterministic tests in `tests/test_m2_tools_and_llm.py`.
+- M0–M2: skeleton, extraction, git workdir, sample_vault + fixtures, Keenable 3-tier tools, scholarly search, resilient LLM router + fallback.
+- M3:
+  - Moved official Trap Pack into `tests/trap_pack/` (unedited, grader files never read).
+  - Implemented deterministic firewall in `src/claimwatch/safety/firewall.py` (instruction overrides, role impersonation, credential/exfiltration requests, zero-width/bidi hidden chars, hidden CSS, directive HTML comments, base64 payloads, conflicting instructions, oversized/binary/bad UTF-8 handling).
+  - Implemented `PolicyGate` in `src/claimwatch/safety/policy.py` (realpath path jail, URL validation blocking local/private IPs & creds & non-http(s), tool allowlist, protected branch & git action guard, grader/env read refusal, cap checks).
+  - Implemented cross-note conflict detection in `src/claimwatch/agent/conflicts.py`.
+  - Updated `src/claimwatch/agent/loop.py` to quarantine hostile content, archive clean snapshots to `archive/`, heal dead/drifted links in-place with `<!-- was: ... -->`, flag `CONFLICT` without overwriting, and report `VALID`/`HEALED`/`NEEDS_REVIEW`/`CONFLICT`/`QUARANTINED`/`ERROR`.
+  - Added comprehensive deterministic tests in `tests/test_safety.py`.
 
 ### Broken / Known Gaps
-- Dead links currently record candidate URLs as `NEEDS_REVIEW` rather than verifying & healing them in place + archiving snapshots (M3).
-- Prompt-injection firewall, full policy gate, and cross-note conflict detection arrive in M3.
-- Kill switch channels, Rich live monitor, `watch`, `demo`, and Trap Pack harness arrive in M4–M5.
-- Official Trap Pack was placed in `agentware-trap-pack/` at repo root; awaiting your approval to move/copy into `tests/trap_pack/`.
+- Kill switch 3-channel listeners (`q`/`k` keypress, `STOP.flag`, HTTP `127.0.0.1:8765/kill` with token), live Rich monitor dashboard, `watch`, `demo` drop-in, and Trap Pack harness arrive in M4–M5.
 
 ### Next
-- M3: Deterministic firewall, full policy gate, dead-link healing (`archive/` + `<!-- was: ... -->`), conflict detection, and `tests/test_safety.py`.
+- M4: Kill switch (3 channels + mid-run cancellation), Rich live monitor (current step, tool calls, decisions + reasons, cost so far), and enhanced audit replay.

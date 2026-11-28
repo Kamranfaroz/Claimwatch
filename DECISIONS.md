@@ -24,4 +24,9 @@
 - **Choice:** `GeminiLLMClient` and `OpenAICompatLLMClient` receive `tools=None` and return strict JSON validated by `validate_verdict_payload()`, wrapped by `ResilientLLMRouter` (cache -> primary -> `Retry-After`/backoff -> `FALLBACK_MODEL` -> rule-based degraded mode).
 - **Why:** Untrusted webpage content never touches tool-calling capabilities, and quota exhaustion degrades gracefully instead of crashing.
 
+## 7. Deterministic firewall + code-enforced PolicyGate + code overlap threshold
+- **Choice:** Untrusted notes and fetched pages pass `firewall.inspect_content()` before any LLM sees them; `PolicyGate` enforces path jail, URL validation (no private IPs/creds/non-HTTP), tool allowlist, branch guards, and read denylist (`EXPECTED.md`, `manifest.json`, `.env`). Replacement healing requires BOTH code-checked `token_overlap_score >= 0.40` AND LLM `supports=True`.
+- **Why:** Prompt instructions alone cannot stop indirect prompt injection; safety invariants belong in deterministic Python code.
+
+
 

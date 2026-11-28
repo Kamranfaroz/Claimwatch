@@ -11,3 +11,8 @@
 ## 3. Isolated workdir copies instead of in-place vault edits
 - **Choice:** Every pass copies the source vault into `workdir/<run_id>/vault`, initializes an isolated git repo there, and works only on branch `agent/heal-<run_id>`.
 - **Why:** Guarantees the user's original research vault and ClaimWatch's own git repository can never be corrupted or overwritten.
+
+## 4. Extraction ignores HTML comments and fenced code blocks
+- **Choice:** `extract_citations()` blanks `<!-- ... -->` comments and ```` ```...``` ```` blocks before scanning for inline, reference, footnote, and bare URLs.
+- **Why:** Healing leaves `<!-- was: old_url -->` comments behind; ignoring comments prevents re-processing already-healed dead links on subsequent passes.
+

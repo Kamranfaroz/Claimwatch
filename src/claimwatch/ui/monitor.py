@@ -15,6 +15,8 @@ def print_run_summary(result: RunResult) -> None:
         f"[bold]Run ID:[/bold] {result.run_id}\n"
         f"[bold]Mode:[/bold] {result.mode}\n"
         f"[bold]Notes scanned:[/bold] {result.notes_scanned}\n"
+        f"[bold]Citations found:[/bold] {result.citations_found}\n"
+        f"[bold]Heal branch:[/bold] {result.heal_branch}\n"
         f"[bold]Report:[/bold] {result.report_path}\n"
         f"[bold]Trace:[/bold] {result.trace_path}"
     )

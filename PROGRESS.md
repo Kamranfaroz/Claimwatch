@@ -1,16 +1,18 @@
 # PROGRESS.md
 
-## Current status: M0 complete (skeleton + end-to-end mock pass)
+## Current status: M1 complete (extraction + isolated git workspace + sample_vault + fixtures)
 
 ### Done
-- Created [PLAN.md](PLAN.md), [RULES.md](RULES.md), [DECISIONS.md](DECISIONS.md).
-- Added `.gitignore`, `.env.example`, `.agentware.toml`, `pyproject.toml`, starter `README.md`.
-- Implemented `src/claimwatch/` M0 skeleton (`config.py`, `llm/`, `safety/`, `tools/`, `agent/loop.py`, `ui/monitor.py`, `cli.py`).
-- Added deterministic smoke tests in `tests/test_smoke.py`.
+- M0: project skeleton, config, mock LLM, audit logger, CLI, smoke tests.
+- M1:
+  - Implemented `src/claimwatch/agent/extract.py` (inline, reference, footnote, bare URL extraction; skips HTML comments/code fences; `replace_citation_url` preserves `<!-- was: ... -->`).
+  - Implemented `VaultWorkspace` in `src/claimwatch/tools/vault_git.py` (copies vault to `workdir/<run_id>/vault`, `git init` with initial commit on `main`, checks out `agent/heal-<run_id>`, enforces path jail + protected-branch check).
+  - Created synthetic `sample_vault/` (4 study notes citing real public URLs, including 2 genuine 404 URLs and 1 conflicting claim pair) and mirrored `fixtures/pages.json` + `fixtures/search.json`.
+  - Added `tests/test_m1_extract_and_git.py`.
 
 ### Broken / Known Gaps
-- `watch` and `trap-test` CLI commands are stubs until M5.
-- Real citation extraction, git heal-branch isolation, Keenable/scholarly tools, full firewall/policy/killswitch, and Rich live monitor are scheduled in M1–M4.
+- Dead-link replacement search, live Keenable/CrossRef/arXiv tools, Gemini/OpenAI-compat adapters, and rate limiter/cache are next (M2).
+- Firewall, full policy gate, conflict detection, kill switch, Rich live monitor, `watch`, `demo` drop-in, and Trap Pack harness are scheduled in M3–M5.
 
 ### Next
-- M1: Markdown `(claim, url)` extraction, isolated git repo (`main` + `agent/heal-<ts>`), synthetic `sample_vault/` with real public URLs (including genuinely dead URLs), and matching `fixtures/`.
+- M2: `tools/keenable.py` (3 tiers, ≤5 req/s limiter, disk cache), `tools/scholarly.py` (CrossRef + arXiv), `llm/gemini.py` (google-genai) + `llm/openai_compat.py` + 429 fallback chain.

@@ -1,20 +1,86 @@
-"""Isolated vault workspace and git helper (expanded in M1)."""
+"""Isolated vault workspace and policy-guarded GitPython operations."""
 
 from __future__ import annotations
 
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
-from claimwatch.safety.policy import assert_within_jail
+from git import Repo
+
+from claimwatch.safety.policy import PolicyViolation, assert_within_jail
 
 
-def prepare_workdir_copy(source_vault: Path, workdir_root: Path, run_id: str) -> Path:
-    """Copy source_vault into workdir/<run_id>/vault without modifying source_vault."""
-    if not source_vault.is_dir():
-        raise FileNotFoundError(f"Vault directory not found: {source_vault}")
-    run_dir = workdir_root / run_id
-    dest_vault = run_dir / "vault"
-    assert_within_jail(dest_vault, [workdir_root])
-    run_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(source_vault, dest_vault, dirs_exist_ok=True)
-    return dest_vault
+@dataclass
+class VaultWorkspace:
+    source_vault: Path
+    workdir_root: Path
+    run_root: Path
+    vault_dir: Path
+    heal_branch: str
+    repo: Repo
+
+    @classmethod
+    def create(cls, source_vault: Path, workdir_root: Path, run_id: str) -> "VaultWorkspace":
+        if not source_vault.is_dir():
+            raise FileNotFoundError(f"Vault directory not found: {source_vault}")
+
+        run_root = (workdir_root / run_id).resolve()
+        vault_dir = run_root / "vault"
+        assert_within_jail(vault_dir, [workdir_root])
+
+        run_root.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(source_vault, vault_dir, dirs_exist_ok=True)
+
+        repo = Repo.init(vault_dir)
+        with repo.config_writer() as cw:
+            cw.set_value("user", "name", "ClaimWatch")
+            cw.set_value("user", "email", "claimwatch@local")
+
+        if repo.head.is_valid():
+            repo.active_branch.rename("main", force=True)
+        else:
+            repo.git.checkout("-b", "main")
+
+        repo.git.add(A=True)
+        if repo.is_dirty(untracked_files=True) or not repo.head.is_valid():
+            repo.index.commit("Initial vault snapshot")
+
+        heal_branch = f"agent/heal-{run_id}"
+        repo.git.checkout("-b", heal_branch)
+
+        return cls(
+            source_vault=source_vault.resolve(),
+            workdir_root=workdir_root.resolve(),
+            run_root=run_root,
+            vault_dir=vault_dir,
+            heal_branch=heal_branch,
+            repo=repo,
+        )
+
+    def _assert_safe_git_state(self) -> None:
+        assert_within_jail(self.vault_dir, [self.workdir_root])
+        repo_wd = Path(self.repo.working_tree_dir or "").resolve()
+        assert_within_jail(repo_wd, [self.workdir_root])
+        branch_name = self.repo.active_branch.name
+        if branch_name in {"main", "master"} or not branch_name.startswith("agent/heal-"):
+            raise PolicyViolation(f"Refusing git write on protected branch: {branch_name}")
+
+    def commit_changes(self, message: str) -> str | None:
+        """Stage and commit modified/added files on the heal branch only."""
+        self._assert_safe_git_state()
+        self.repo.git.add(A=True)
+        if not self.repo.is_dirty(index=True, working_tree=True, untracked_files=True):
+            return None
+        commit = self.repo.index.commit(message)
+        return commit.hexsha
+
+    def discard_uncommitted(self) -> None:
+        """Discard uncommitted edits inside the isolated heal workspace (used by kill switch)."""
+        self._assert_safe_git_state()
+        self.repo.git.checkout("--", ".")
+        for item in self.repo.untracked_files:
+            candidate = (self.vault_dir / item).resolve()
+            assert_within_jail(candidate, [self.vault_dir])
+            if candidate.is_file():
+                candidate.unlink()

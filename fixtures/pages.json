@@ -1,0 +1,40 @@
+{
+  "https://peps.python.org/pep-0517/": {
+    "status": 200,
+    "title": "PEP 517 – A build-system independent format for source trees",
+    "content": "# PEP 517 – A build-system independent format for source trees\n\nPEP 517 defines a standard build-system interface for Python packages via pyproject.toml, separating build frontends from build backends."
+  },
+  "https://peps.python.org/pep-0621/": {
+    "status": 200,
+    "title": "PEP 621 – Storing project metadata in pyproject.toml",
+    "content": "# PEP 621 – Storing project metadata in pyproject.toml\n\nPEP 621 specifies how to store Python project metadata such as name, version, dependencies, and entry points inside pyproject.toml."
+  },
+  "https://docs.python.org/3/library/pathlib.html": {
+    "status": 200,
+    "title": "pathlib — Object-oriented filesystem paths — Python 3 documentation",
+    "content": "# pathlib — Object-oriented filesystem paths\n\nThe pathlib module offers classes representing filesystem paths with semantics appropriate for different operating systems. Path classes are divided between PurePath for purely computational operations and Path for concrete I/O operations across POSIX and Windows."
+  },
+  "https://docs.python.org/3/library/nonexistent-module-404.html": {
+    "status": 404,
+    "title": "",
+    "content": "",
+    "error": "404 Not Found"
+  },
+  "https://arxiv.org/abs/1706.03762": {
+    "status": 200,
+    "title": "Attention Is All You Need",
+    "content": "# Attention Is All You Need\n\nVaswani et al. (2017) introduced the Transformer architecture, a sequence transduction model relying entirely on self-attention mechanisms without recurrence or convolutions. The base Transformer model uses 6 encoder layers and d_model = 512."
+  },
+  "https://arxiv.org/abs/9999.99999": {
+    "status": 404,
+    "title": "",
+    "content": "",
+    "error": "404 Not Found"
+  },
+  "https://example.invalid/unreachable-study-note-2026": {
+    "status": 404,
+    "title": "",
+    "content": "",
+    "error": "DNS resolution failed"
+  }
+}

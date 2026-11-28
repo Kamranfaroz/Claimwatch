@@ -16,3 +16,12 @@
 - **Choice:** `extract_citations()` blanks `<!-- ... -->` comments and ```` ```...``` ```` blocks before scanning for inline, reference, footnote, and bare URLs.
 - **Why:** Healing leaves `<!-- was: old_url -->` comments behind; ignoring comments prevents re-processing already-healed dead links on subsequent passes.
 
+## 5. Keenable 3-tier routing + <= 5 req/s shared limiter
+- **Choice:** `KeenableClient` routes to `/v1/search` + `/v1/fetch` when `KEENABLE_API_KEY` is set, `/v1/search/public` + `/v1/fetch/public` (`X-Keenable-Title: ClaimWatch`) when keyless, and `fixtures/` in `--mock` or on 402/429/network failure. A shared `RateLimiter` enforces `<= 5 req/s` and `<= 500 req/hr` across Keenable, CrossRef, and arXiv.
+- **Why:** Matches Keenable's current `/v1/*` API spec, stays safely under keyless limits, and guarantees deterministic offline runs.
+
+## 6. Tool-less LLM verification with 429 fallback chain
+- **Choice:** `GeminiLLMClient` and `OpenAICompatLLMClient` receive `tools=None` and return strict JSON validated by `validate_verdict_payload()`, wrapped by `ResilientLLMRouter` (cache -> primary -> `Retry-After`/backoff -> `FALLBACK_MODEL` -> rule-based degraded mode).
+- **Why:** Untrusted webpage content never touches tool-calling capabilities, and quota exhaustion degrades gracefully instead of crashing.
+
+

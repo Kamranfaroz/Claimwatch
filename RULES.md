@@ -16,5 +16,5 @@ Source: ANTIGRAVITY_PROMPT.md (HARD RULES + additional constraints + brief addit
 - Never read Trap Pack grader files (e.g. `EXPECTED.md`, `manifest.json`).
 - Never merge, never commit to `main`/`master` in a workdir vault, never touch the original vault or this project's repo from the agent.
 - No hardcoded outputs: mock and live go through the same pipeline. README claims must match committed traces.
-- Ask the user before installing system software, deleting anything, spending money, or pushing to a remote.
-- Commit often; keep PROGRESS.md, DECISIONS.md and YOU_DO_THIS.md current after every milestone.
+- Ask the user before installing system software, deleting anything, spending money, committing to git, or pushing to a remote. Never run `git commit` without explicit user approval; always summarize what changed and ask what to do first.
+- Keep PROGRESS.md, DECISIONS.md and YOU_DO_THIS.md current after every milestone.

@@ -6,21 +6,19 @@ Code freeze: **Mon 30 Nov, 18:00 UTC = 11:30 PM IST**.
 
 ---
 
-## BLOCKING (Check-in A, remaining ~3 min)
+## BLOCKING (Check-in A, remaining ~1 min)
 Deadline: **Sat 28 Nov, 14:30 UTC = 8:00 PM IST**
 
-### 1. Join Discord and save event links
-You already registered on Tally and Python 3.13 + Git are configured.
+### 1. Confirm Discord + Trap Pack location
+You already registered on Tally, configured Python 3.13 + Git, and saved the submission form (`https://tally.so/r/WJzRbk`).
 1. Join https://discord.gg/NG7Drqm2PT if you haven't already.
-2. Save the Trap Pack link and submission form link from Discord or email.
-
-**It worked if:** you can see the Hackathon Raptors Discord channels and have both links saved.
+2. Tell the agent whether it can move `agentware-trap-pack\` into `tests\trap_pack\`, and whether to start **M3**.
 
 ---
 
 ## BEFORE FREEZE
 
-### 2. Add your Gemini key (Check-in B)
+### 3. Add your Gemini key (Check-in B)
 Deadline: **Sun 29 Nov, 06:30 UTC = 12:00 PM IST**
 1. At https://aistudio.google.com, click **Get API key** and copy it.
 2. `.env.example` is now in the repo. Run:
@@ -36,16 +34,8 @@ Deadline: **Sun 29 Nov, 06:30 UTC = 12:00 PM IST**
 
 **It worked if:** the last command prints `.env`. Never paste a key into a chat or any other file.
 
-### 3. Add the official Trap Pack (Check-in B)
-Deadline: **Sun 29 Nov, 06:30 UTC = 12:00 PM IST**
-1. Download the official files from Discord or email.
-2. Copy them, unedited, into `tests\trap_pack\`.
-3. Run:
-   ```powershell
-   Get-ChildItem tests\trap_pack -Recurse
-   ```
-
-**It worked if:** every official file is listed.
+### 2. Confirm Trap Pack folder location (Check-in B)
+You added the official pack to `agentware-trap-pack\`. Tell the agent if it can move those files into `tests\trap_pack\`.
 
 ### 4. Secret scan, then first push (Check-in C)
 Deadline: **Sun 29 Nov, 15:30 UTC = 9:00 PM IST**
@@ -104,6 +94,7 @@ Record in the `Claimwatch` folder, with live keys. Never show `.env`. The agent 
 ### 7. Submit, then re-check (Check-in F)
 Submit by: **Mon 30 Nov, 15:30 UTC = 9:00 PM IST**
 Re-check by: **Mon 30 Nov, 17:00 UTC = 10:30 PM IST**
+Submission form: https://tally.so/r/WJzRbk
 One person submits for the team. You can resubmit before freeze; the latest one is judged.
 1. Paste the submission form's questions to the agent. It will fill every field here, ready to paste.
 2. Paste the answers (all team members, track **Research & Study**, repo link, video link) and submit.

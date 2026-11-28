@@ -1,0 +1,3 @@
+track = "Research & Study"
+name = "ClaimWatch"
+pitch = "Autonomous Markdown research vault guardian that verifies citations, heals dead links on a review branch, and quarantines prompt injections."

@@ -1,0 +1,1 @@
+"""Terminal UI monitor package."""

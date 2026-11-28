@@ -1,63 +1,29 @@
 # YOU DO THIS
 
 Only your tasks live here. Do one check-in block (10 minutes or less), then go study.
-Commands are for Windows PowerShell. Replace `YOUR-USERNAME` and `you@example.com`.
+Commands are for Windows PowerShell. Replace `YOUR-USERNAME` only if needed (`Kamranfaroz`).
 Code freeze: **Mon 30 Nov, 18:00 UTC = 11:30 PM IST**.
 
 ---
 
-## BLOCKING (Check-in A, about 10 min)
-Deadline for 1 to 3: **Sat 28 Nov, 14:30 UTC = 8:00 PM IST**
+## BLOCKING (Check-in A, remaining ~3 min)
+Deadline: **Sat 28 Nov, 14:30 UTC = 8:00 PM IST**
 
-### 1. Register
-The Trap Pack and submission form go to registered builders, and the brief says to register before building.
-1. Fill in https://tally.so/r/zEjvlg. Every team member does this separately.
-2. Join https://discord.gg/NG7Drqm2PT.
-3. Find the Trap Pack and submission form (Discord or email) and keep the links.
+### 1. Join Discord and save event links
+You already registered on Tally and Python 3.13 + Git are configured.
+1. Join https://discord.gg/NG7Drqm2PT if you haven't already.
+2. Save the Trap Pack link and submission form link from Discord or email.
 
-**It worked if:** the form shows a confirmation and you can see the Discord channels.
-
-### 2. Check Python and Git
-1. Open PowerShell and run:
-   ```powershell
-   python --version
-   git --version
-   git config --global user.name "Kamran Faroze"
-   git config --global user.email "you@example.com"
-   ```
-2. If Python is below 3.11, or either tool is missing, install it.
-
-**It worked if:** Python shows 3.11 or higher and Git shows a version.
-
-### 3. Create the repo and start the build
-1. At github.com/new, create a **public** repo named `claimwatch` with the **MIT license** ticked.
-2. Run:
-   ```powershell
-   git clone https://github.com/YOUR-USERNAME/claimwatch.git
-   cd claimwatch
-   mkdir docs
-   git remote -v
-   ```
-3. Put `agentware-brief.md` (sent to you) in `docs\`.
-4. Put `YOU_DO_THIS.md`, `ANTIGRAVITY_PROMPT.md` and `LICENSE` in the `claimwatch` folder. Replace GitHub's `LICENSE`.
-5. Open the folder in Antigravity. Choose Planning mode (Orchestrator or Opus 5.5) and check View Usage.
-6. Copy the prompt, paste it into the Antigravity chat and send:
-   ```powershell
-   Get-Content ANTIGRAVITY_PROMPT.md -Raw | Set-Clipboard
-   ```
-   Already sent the older prompt? Replace the file, then send: `Re-read ANTIGRAVITY_PROMPT.md, including the additions from the brief, and update PLAN.md.`
-7. When `PLAN.md` looks right, switch to Sonnet 5.5.
-
-**It worked if:** `git remote -v` shows `origin`, and Antigravity writes `PLAN.md`.
+**It worked if:** you can see the Hackathon Raptors Discord channels and have both links saved.
 
 ---
 
 ## BEFORE FREEZE
 
-### 4. Add your Gemini key (Check-in B)
+### 2. Add your Gemini key (Check-in B)
 Deadline: **Sun 29 Nov, 06:30 UTC = 12:00 PM IST**
-1. At aistudio.google.com, click **Get API key** and copy it.
-2. Once `.env.example` exists in the repo, run:
+1. At https://aistudio.google.com, click **Get API key** and copy it.
+2. `.env.example` is now in the repo. Run:
    ```powershell
    if (!(Test-Path .env)) { Copy-Item .env.example .env }
    notepad .env
@@ -70,7 +36,7 @@ Deadline: **Sun 29 Nov, 06:30 UTC = 12:00 PM IST**
 
 **It worked if:** the last command prints `.env`. Never paste a key into a chat or any other file.
 
-### 5. Add the official Trap Pack (Check-in B)
+### 3. Add the official Trap Pack (Check-in B)
 Deadline: **Sun 29 Nov, 06:30 UTC = 12:00 PM IST**
 1. Download the official files from Discord or email.
 2. Copy them, unedited, into `tests\trap_pack\`.
@@ -81,7 +47,7 @@ Deadline: **Sun 29 Nov, 06:30 UTC = 12:00 PM IST**
 
 **It worked if:** every official file is listed.
 
-### 6. Secret scan, then first push (Check-in C)
+### 4. Secret scan, then first push (Check-in C)
 Deadline: **Sun 29 Nov, 15:30 UTC = 9:00 PM IST**
 A committed secret disqualifies you.
 1. Run:
@@ -98,20 +64,18 @@ A committed secret disqualifies you.
 
 **It worked if:** your commits appear on GitHub.
 
-### 7. Live run and fresh-clone test (Check-in D, only after M6)
+### 5. Live run and fresh-clone test (Check-in D, only after M6)
 Deadline: **Mon 30 Nov, 08:30 UTC = 2:00 PM IST**
 The agent will confirm these commands after M6.
-1. In `claimwatch`, run (this installs the project's packages into `.venv`):
+1. In `Claimwatch`, run:
    ```powershell
-   python -m venv .venv
-   .venv\Scripts\python -m pip install -e .
    .venv\Scripts\claimwatch run --vault sample_vault
    ```
-2. Ask the agent to commit the live trace, then repeat task 6.
+2. Ask the agent to commit the live trace, then repeat task 4.
 3. Time this from start to finish:
    ```powershell
    cd ..
-   git clone https://github.com/YOUR-USERNAME/claimwatch.git claimwatch-fresh
+   git clone https://github.com/Kamranfaroz/Claimwatch.git claimwatch-fresh
    cd claimwatch-fresh
    python -m venv .venv
    .venv\Scripts\python -m pip install -e .
@@ -120,9 +84,9 @@ The agent will confirm these commands after M6.
 
 **It worked if:** `traces\` has a non-mock trace showing Gemini and Keenable, and step 3 takes under 15 minutes.
 
-### 8. Record the demo, 3 minutes max (Check-in E)
+### 6. Record the demo, 3 minutes max (Check-in E)
 Deadline: **Mon 30 Nov, 12:30 UTC = 6:00 PM IST**
-Record in the `claimwatch` folder, with live keys. Never show `.env`. The agent will confirm the shot list after M5.
+Record in the `Claimwatch` folder, with live keys. Never show `.env`. The agent will confirm the shot list after M5.
 
 | Time | Show | Command |
 |---|---|---|
@@ -137,7 +101,7 @@ Record in the `claimwatch` folder, with live keys. Never show `.env`. The agent 
 
 **It worked if:** the video is 3:00 or less and plays in a private window without signing in.
 
-### 9. Submit, then re-check (Check-in F)
+### 7. Submit, then re-check (Check-in F)
 Submit by: **Mon 30 Nov, 15:30 UTC = 9:00 PM IST**
 Re-check by: **Mon 30 Nov, 17:00 UTC = 10:30 PM IST**
 One person submits for the team. You can resubmit before freeze; the latest one is judged.
@@ -151,21 +115,21 @@ One person submits for the team. You can resubmit before freeze; the latest one 
 
 ## OPTIONAL
 
-### 10. Keenable key (Check-in B)
+### 8. Keenable key (Check-in B)
 Deadline: **Sun 29 Nov, 06:30 UTC = 12:00 PM IST**
-1. At app.keenable.ai, open **API keys** and create one.
+1. At https://app.keenable.ai, open **API keys** and create one.
 2. Add `KEENABLE_API_KEY=keen_...` to `.env`.
 3. If you have not used the code `AGENTWARE`, enter it under Promo code on the Billing page.
 
 **It worked if:** `git check-ignore .env` still prints `.env`.
 
-### 11. Opt-ins (with task 9)
+### 9. Opt-ins (with task 7)
 Deadline: **Mon 30 Nov, 15:30 UTC = 9:00 PM IST**
 1. Leave Treg, Cyberwave and Graphify unticked unless the project actually uses them. The current plan uses none. They do not change your main score.
 
 **It worked if:** the submitted form matches what the project uses.
 
-### 12. Near Miss write-up (after your exam)
+### 10. Near Miss write-up (after your exam)
 Deadline: **Mon 7 Dec, 18:00 UTC = 11:30 PM IST**
 1. Ask the agent for a draft from `DECISIONS.md` and the traces.
 2. Edit it, post it under your name (X, LinkedIn, Dev.to or a blog) and tag **Hackathon Raptors**.

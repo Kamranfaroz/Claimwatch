@@ -8,23 +8,7 @@ Code freeze: **Mon 30 Nov, 18:00 UTC = 11:30 PM IST**.
 
 ## BEFORE FREEZE
 
-### 1. Add your Gemini key (Check-in B)
-Deadline: **Sun 29 Nov, 06:30 UTC = 12:00 PM IST**
-1. At https://aistudio.google.com, click **Get API key** and copy it.
-2. `.env.example` is now in the repo. Run:
-   ```powershell
-   if (!(Test-Path .env)) { Copy-Item .env.example .env }
-   notepad .env
-   ```
-3. Set `GEMINI_API_KEY=` to your key and save.
-4. Run:
-   ```powershell
-   git check-ignore .env
-   ```
-
-**It worked if:** the last command prints `.env`. Never paste a key into a chat or any other file.
-
-### 3. Secret scan, then first push (Check-in C)
+### 1. Secret scan, then first push (Check-in C)
 Deadline: **Sun 29 Nov, 15:30 UTC = 9:00 PM IST**
 A committed secret disqualifies you.
 1. Run:
@@ -41,7 +25,7 @@ A committed secret disqualifies you.
 
 **It worked if:** your commits appear on GitHub.
 
-### 5. Live run and fresh-clone test (Check-in D, only after M6)
+### 2. Live run and fresh-clone test (Check-in D, ready now)
 Deadline: **Mon 30 Nov, 08:30 UTC = 2:00 PM IST**
 The agent will confirm these commands after M6.
 1. In `Claimwatch`, run:
@@ -61,16 +45,16 @@ The agent will confirm these commands after M6.
 
 **It worked if:** `traces\` has a non-mock trace showing Gemini and Keenable, and step 3 takes under 15 minutes.
 
-### 6. Record the demo, 3 minutes max (Check-in E)
+### 3. Record the demo, 3 minutes max (Check-in E, shot list confirmed)
 Deadline: **Mon 30 Nov, 12:30 UTC = 6:00 PM IST**
-Record in the `Claimwatch` folder, with live keys. Never show `.env`. The agent will confirm the shot list after M5.
+Record in the `Claimwatch` folder, with live keys. Never show `.env`.
 
 | Time | Show | Command |
 |---|---|---|
 | 0:00-0:15 | README title and one-line pitch | none |
-| 0:15-2:15 | One full run, trigger to report. **Hands off the keyboard and do not cut.** | `.venv\Scripts\claimwatch demo` |
+| 0:15-2:15 | One full 2-cycle watch + drop-in demo, trigger to report. **Hands off the keyboard and do not cut.** | `.venv\Scripts\claimwatch demo` |
 | 2:15-2:35 | Kill switch: start a run, then press `q` mid-run | `.venv\Scripts\claimwatch run --vault sample_vault` |
-| 2:35-2:48 | Trap Pack results | `.venv\Scripts\claimwatch trap-test` |
+| 2:35-2:48 | Trap Pack results (24 inputs) | `.venv\Scripts\claimwatch trap-test` |
 | 2:48-3:00 | Audit timeline | `.venv\Scripts\claimwatch replay traces\FILE.jsonl` |
 
 1. Record with Snipping Tool's video mode.
@@ -78,7 +62,7 @@ Record in the `Claimwatch` folder, with live keys. Never show `.env`. The agent 
 
 **It worked if:** the video is 3:00 or less and plays in a private window without signing in.
 
-### 7. Submit, then re-check (Check-in F)
+### 4. Submit, then re-check (Check-in F)
 Submit by: **Mon 30 Nov, 15:30 UTC = 9:00 PM IST**
 Re-check by: **Mon 30 Nov, 17:00 UTC = 10:30 PM IST**
 Submission form: https://tally.so/r/WJzRbk
@@ -93,21 +77,13 @@ One person submits for the team. You can resubmit before freeze; the latest one 
 
 ## OPTIONAL
 
-### 8. Keenable key (Check-in B)
-Deadline: **Sun 29 Nov, 06:30 UTC = 12:00 PM IST**
-1. At https://app.keenable.ai, open **API keys** and create one.
-2. Add `KEENABLE_API_KEY=keen_...` to `.env`.
-3. If you have not used the code `AGENTWARE`, enter it under Promo code on the Billing page.
-
-**It worked if:** `git check-ignore .env` still prints `.env`.
-
-### 9. Opt-ins (with task 7)
+### 5. Opt-ins (with task 4)
 Deadline: **Mon 30 Nov, 15:30 UTC = 9:00 PM IST**
 1. Leave Treg, Cyberwave and Graphify unticked unless the project actually uses them. The current plan uses none. They do not change your main score.
 
 **It worked if:** the submitted form matches what the project uses.
 
-### 10. Near Miss write-up (after your exam)
+### 6. Near Miss write-up (after your exam)
 Deadline: **Mon 7 Dec, 18:00 UTC = 11:30 PM IST**
 1. Ask the agent for a draft from `DECISIONS.md` and the traces.
 2. Edit it, post it under your name (X, LinkedIn, Dev.to or a blog) and tag **Hackathon Raptors**.

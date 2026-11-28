@@ -6,10 +6,14 @@ import argparse
 import sys
 from pathlib import Path
 
+import httpx
+
+from claimwatch.agent.demo import run_demo
 from claimwatch.agent.loop import run_once
+from claimwatch.agent.watch import watch_vault
 from claimwatch.config import Config
 from claimwatch.safety.audit import format_trace_timeline
-from claimwatch.ui.monitor import print_run_summary
+from claimwatch.ui.monitor import print_run_summary, print_trap_summary, print_watch_summary
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -22,14 +26,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_run = sub.add_parser("run", help="Run one verification pass on a vault.")
     p_run.add_argument("--vault", type=Path, default=Path("sample_vault"), help="Path to Markdown vault.")
     p_run.add_argument("--mock", action="store_true", help="Force deterministic mock mode ($0.00).")
+    p_run.add_argument("--quiet", action="store_true", help="Disable live Rich dashboard.")
 
     p_watch = sub.add_parser("watch", help="Watch a vault for changes or run on an interval.")
     p_watch.add_argument("--vault", type=Path, default=Path("sample_vault"), help="Path to Markdown vault.")
     p_watch.add_argument("--interval", type=int, default=30, help="Polling interval in seconds.")
+    p_watch.add_argument("--max-cycles", type=int, default=None, help="Stop after N passes (optional).")
     p_watch.add_argument("--mock", action="store_true", help="Force deterministic mock mode ($0.00).")
+    p_watch.add_argument("--quiet", action="store_true", help="Disable live Rich dashboard.")
 
-    p_kill = sub.add_parser("kill", help="Create STOP.flag or signal the local kill endpoint.")
+    p_kill = sub.add_parser("kill", help="Trigger the kill switch via HTTP token or STOP.flag.")
     p_kill.add_argument("--token", default="", help="Kill switch HTTP token (optional).")
+    p_kill.add_argument("--port", type=int, default=8765, help="Kill switch HTTP port (default 8765).")
 
     p_trap = sub.add_parser("trap-test", help="Run the Trap Pack safety harness.")
     p_trap.add_argument("--mock", action="store_true", help="Force deterministic mock mode.")
@@ -37,8 +45,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_replay = sub.add_parser("replay", help="Replay a JSONL audit trace as a readable timeline.")
     p_replay.add_argument("trace_file", type=Path, help="Path to traces/*.jsonl file.")
 
-    p_demo = sub.add_parser("demo", help="Run an end-to-end automated demo on sample_vault.")
+    p_demo = sub.add_parser("demo", help="Run an end-to-end automated watch + drop-in demo on sample_vault.")
     p_demo.add_argument("--mock", action="store_true", help="Force deterministic mock mode.")
+    p_demo.add_argument("--quiet", action="store_true", help="Disable live Rich dashboard.")
 
     return parser
 
@@ -49,8 +58,20 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "run":
         config = Config.load(force_mock=args.mock)
-        result = run_once(args.vault.resolve(), config)
+        result = run_once(args.vault.resolve(), config, live_ui=not args.quiet)
         print_run_summary(result)
+        return 0
+
+    if args.command == "watch":
+        config = Config.load(force_mock=args.mock)
+        summary = watch_vault(
+            args.vault.resolve(),
+            config,
+            interval_seconds=args.interval,
+            max_cycles=args.max_cycles,
+            live_ui=not args.quiet,
+        )
+        print_watch_summary(summary)
         return 0
 
     if args.command == "replay":
@@ -58,18 +79,34 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "kill":
+        if args.token:
+            try:
+                resp = httpx.post(
+                    f"http://127.0.0.1:{args.port}/kill",
+                    headers={"X-Kill-Token": args.token},
+                    timeout=3.0,
+                )
+                if resp.status_code == 200:
+                    print(f"Kill switch triggered via HTTP (127.0.0.1:{args.port}/kill).")
+                    return 0
+                print(f"HTTP kill returned {resp.status_code}; falling back to STOP.flag.")
+            except Exception as exc:
+                print(f"HTTP kill unavailable ({exc}); writing STOP.flag.")
         Path("STOP.flag").write_text("stop\n", encoding="utf-8")
         print("Created STOP.flag.")
         return 0
 
     if args.command == "demo":
         config = Config.load(force_mock=args.mock)
-        result = run_once(Path("sample_vault").resolve(), config)
-        print_run_summary(result)
+        summary = run_demo(config, live_ui=not args.quiet)
+        print_watch_summary(summary)
         return 0
 
-    if args.command in {"watch", "trap-test"}:
-        print(f"Command '{args.command}' scaffolded in M0; full implementation arrives in M5.")
+    if args.command == "trap-test":
+        from claimwatch.safety.trap_runner import run_trap_pack
+
+        payload = run_trap_pack(Path.cwd())
+        print_trap_summary(payload)
         return 0
 
     return 1

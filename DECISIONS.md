@@ -28,5 +28,15 @@
 - **Choice:** Untrusted notes and fetched pages pass `firewall.inspect_content()` before any LLM sees them; `PolicyGate` enforces path jail, URL validation (no private IPs/creds/non-HTTP), tool allowlist, branch guards, and read denylist (`EXPECTED.md`, `manifest.json`, `.env`). Replacement healing requires BOTH code-checked `token_overlap_score >= 0.40` AND LLM `supports=True`.
 - **Why:** Prompt instructions alone cannot stop indirect prompt injection; safety invariants belong in deterministic Python code.
 
+## 8. 3-channel KillSwitch with mid-flight `run_cancellable`
+- **Choice:** `KillSwitch` listens on keypress (`q`/`k`), `STOP.flag`, and a token-authenticated `127.0.0.1` HTTP `POST /kill` endpoint, and wraps blocking fetch/LLM calls in `run_cancellable()` polling the kill event every 50 ms.
+- **Why:** Ensures a single action cancels in-flight calls immediately without waiting for network timeouts, discards uncommitted changes only on the heal branch, and logs `KILL_SWITCH_TRIGGERED`.
+
+## 9. Stdlib polling `watch` + isolated copy for `demo`
+- **Choice:** `watch_vault` hashes `.md` files on a 0.25s KillSwitch-aware poll loop instead of `watchdog`, and `run_demo` operates on a temporary `workdir/demo-vault-<id>` copy of `sample_vault`.
+- **Why:** Avoids extra OS-specific native file-watcher dependencies and guarantees `claimwatch demo` never mutates the committed `sample_vault`.
+
+
+
 
 

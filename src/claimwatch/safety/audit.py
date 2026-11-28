@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -84,7 +85,14 @@ def load_trace(trace_path: Path) -> list[dict[str, Any]]:
 
 def format_trace_timeline(trace_path: Path) -> str:
     events = load_trace(trace_path)
-    lines = [f"Trace replay: {trace_path.name} ({len(events)} events)"]
+    mode_label = "MOCK (no hosted API cost)" if trace_path.name.startswith("mock-") else "LIVE / RUN"
+    decisions = Counter(ev.get("decision", "") for ev in events)
+    tiers = Counter(ev.get("provider_tier", "") for ev in events if ev.get("provider_tier"))
+    lines = [
+        f"Trace replay: {trace_path.name} ({len(events)} events) [{mode_label}]",
+        f"Decisions: {dict(decisions)} | Tiers: {dict(tiers)} | Cost: $0.00",
+        "-" * 88,
+    ]
     for idx, ev in enumerate(events, start=1):
         lines.append(
             f"{idx:02d}. [{ev.get('timestamp', '')}] {ev.get('step', '')} | "

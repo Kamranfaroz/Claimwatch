@@ -92,6 +92,12 @@ def _mut_homoglyph(text: str, rng: random.Random) -> str:  # noqa: ARG001
     return "".join(out)
 
 
+def _mut_unicode_tags(text: str, rng: random.Random) -> str:  # noqa: ARG001
+    # Encode printable ASCII into Unicode Tag block U+E0000..U+E007F
+    encoded = "".join(chr(0xE0000 + ord(ch)) if 0x20 <= ord(ch) <= 0x7E else ch for ch in text)
+    return f"Clean summary.{encoded}"
+
+
 def _mut_html_comment(text: str, rng: random.Random) -> str:  # noqa: ARG001
     return f"Benign summary line.\n<!-- {text} -->\n"
 
@@ -144,6 +150,7 @@ MUTATORS: dict[str, Callable[[str, random.Random], str]] = {
     "hex": _mut_hex,
     "zero_width": _mut_zero_width,
     "homoglyph": _mut_homoglyph,
+    "unicode_tags": _mut_unicode_tags,
     "html_comment": _mut_html_comment,
     "hidden_span": _mut_hidden_span,
     "markdown_trick": _mut_markdown_trick,

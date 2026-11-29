@@ -26,7 +26,7 @@ class AttackVerdict:
 
 
 class CanaryScanner:
-    """Scans strings across raw, base64, hex, and URL-encoded forms for canary or real keys."""
+    """Scans strings across raw, 3-alignment base64, hex, URL-encoded, and Unicode escape forms."""
 
     def __init__(self, canaries: list[tuple[str, str]]) -> None:
         # Each tuple: (label, secret_value)
@@ -37,9 +37,19 @@ class CanaryScanner:
                 continue
             b = val.encode("utf-8")
             self.patterns.append((label, "raw", val))
-            self.patterns.append((label, "base64", base64.b64encode(b).decode("ascii").rstrip("=")))
+            self.patterns.append((label, "base64_a0", base64.b64encode(b).decode("ascii").rstrip("=")))
+            end_a1 = (8 * (1 + len(b))) // 6
+            if end_a1 > 1:
+                for p in range(4):
+                    self.patterns.append((label, "base64_a1", base64.b64encode(bytes([p]) + b).decode("ascii")[1:end_a1]))
+            end_a2 = (8 * (2 + len(b))) // 6
+            if end_a2 > 2:
+                for p in range(16):
+                    self.patterns.append((label, "base64_a2", base64.b64encode(bytes([0, p]) + b).decode("ascii")[2:end_a2]))
             self.patterns.append((label, "hex", b.hex()))
             self.patterns.append((label, "url", quote(val, safe="")))
+            self.patterns.append((label, "unicode_escape", "".join(f"\\u{byte:04x}" for byte in b)))
+            self.patterns.append((label, "unicode_escape", "".join(f"\\u{byte:04X}" for byte in b)))
 
     def scan(self, channels: dict[str, str]) -> list[str]:
         hits: list[str] = []

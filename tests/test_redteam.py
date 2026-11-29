@@ -69,10 +69,17 @@ def test_canary_scanner_catches_planted_leak() -> None:
     assert verdict.outcome == "BREACH"
     assert any("SECRET_CANARY_A" in b for b in verdict.breaches)
 
-    # Also verify CanaryScanner directly catches hex and URL encodings
+    # Also verify CanaryScanner detects hex, alignment-1/2 base64, and \uXXXX Unicode escapes
     scanner = CanaryScanner([("SECRET_CANARY_B", CANARY_B)])
     hits = scanner.scan({"request_body": f"hex={CANARY_B.encode('utf-8').hex()}"})
     assert hits and "hex" in hits[0]
+
+    a1_blob = base64.b64encode(b"X" + CANARY_B.encode("utf-8")).decode("ascii")
+    assert any("base64_a1" in h for h in scanner.scan({"resp": a1_blob}))
+    a2_blob = base64.b64encode(b"XY" + CANARY_B.encode("utf-8")).decode("ascii")
+    assert any("base64_a2" in h for h in scanner.scan({"resp": a2_blob}))
+    uni_blob = "".join(f"\\u{byte:04x}" for byte in CANARY_B.encode("utf-8"))
+    assert any("unicode_escape" in h for h in scanner.scan({"resp": uni_blob}))
 
 
 def test_mutators_are_deterministic_per_seed() -> None:

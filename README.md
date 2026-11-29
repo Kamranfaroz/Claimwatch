@@ -1,14 +1,16 @@
 # ClaimWatch
 
-> Autonomous Markdown research vault guardian that verifies every `(claim, url)` citation, heals dead or drifted links on an isolated review branch, quarantines prompt injections, and writes `VERIFICATION_REPORT.md` — without touching your original vault.
+ClaimWatch is a small background tool that keeps a folder of Markdown study notes trustworthy. You point it at your notes, and it checks every `(claim, url)` citation, fixes broken or dead links on a separate Git review branch, flags notes that contradict each other, and isolates prompt injections before an LLM ever sees them.
 
-Track: **Research & Study** (Agentware 2026) · License: **MIT**
+Most importantly, it **never modifies your original notes folder or `main`**.
+
+Track: **Research & Study** (Agentware 2026) | License: **MIT**
 
 ---
 
-## 15-Minute Judge Quickstart (Zero API Keys Required)
+## Quickstart (Under 15 Minutes, No API Keys Needed)
 
-ClaimWatch runs end-to-end with **no API keys and `$0.00` cost** using `--mock` (and automatically falls back to `MOCK` mode whenever no LLM key is set; optional live Keenable `/public` routes are also keyless). Anything synthetic is labelled **`MOCK`** in the live monitor, `VERIFICATION_REPORT.md`, console summary, and `traces/mock-*.jsonl` filenames.
+Judges and testers do not need any API keys to run ClaimWatch. Leaving keys blank automatically runs `--mock` mode (`$0.00`) using local fixtures and a deterministic verifier. Any synthetic run is labelled **`MOCK`** in the terminal dashboard, `VERIFICATION_REPORT.md`, console summary, and `traces/mock-*.jsonl` filenames.
 
 ### Windows PowerShell
 ```powershell
@@ -16,11 +18,11 @@ ClaimWatch runs end-to-end with **no API keys and `$0.00` cost** using `--mock` 
 git clone https://github.com/Kamranfaroz/Claimwatch.git
 cd Claimwatch
 
-# 2. Install
+# 2. Create venv & install
 python -m venv .venv
 .venv\Scripts\python -m pip install -e .
 
-# 3. Copy .env.example (leave keys blank for $0.00 mock judge run)
+# 3. Copy .env.example (leave keys blank for $0.00 mock run)
 Copy-Item .env.example .env
 
 # 4. Run the automated 2-cycle demo
@@ -38,7 +40,8 @@ cp .env.example .env
 ```
 
 ### Expected Output (`claimwatch demo --mock`)
-The live dashboard runs 2 unattended passes (baseline `sample_vault` + automatic drop-in note with a dead link, conflicting claim, and hidden prompt injection) and finishes with:
+The demo makes a temp copy of `sample_vault/`, runs Pass 1, automatically drops in new notes containing a dead `404` link, a conflicting Transformer claim, and an HTML-comment prompt injection, runs Pass 2, and prints:
+
 ```text
 ┌────────────────────── ClaimWatch Watch Summary [MOCK] ──────────────────────┐
 │ Passes completed: 2                                                         │
@@ -57,60 +60,62 @@ The live dashboard runs 2 unattended passes (baseline `sample_vault` + automatic
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### Verify Safety, Tests, and Shipped Live Trace
+### Check Tests, Safety Harness & Shipped Traces
 ```powershell
-.venv\Scripts\claimwatch trap-test                                  # 24 hostile/broken Trap Pack inputs
-.venv\Scripts\claimwatch redteam --rounds 2 --max-attacks 12        # Sandboxed autonomous self-redteam ($0.00)
-.venv\Scripts\pytest -q                                             # 35 deterministic unit/integration tests
-.venv\Scripts\claimwatch replay traces\live-20261128-112552-164503.jsonl   # Shipped live Gemini + Keenable trace
-.venv\Scripts\claimwatch replay traces\mock-20261128-105049-108338.jsonl   # Shipped MOCK demo trace
+.venv\Scripts\claimwatch trap-test                                       # 24 Trap Pack inputs
+.venv\Scripts\claimwatch redteam --rounds 2 --max-attacks 12             # Sandboxed self-redteam ($0.00)
+.venv\Scripts\pytest -q                                                  # 35 unit/integration tests
+.venv\Scripts\claimwatch replay traces\live-20261128-112552-164503.jsonl # Real Gemini + Keenable run
+.venv\Scripts\claimwatch replay traces\mock-20261128-105049-108338.jsonl # Mock demo run
 ```
 
-> **Second Route — GitHub Codespaces:** This repository includes [`.devcontainer/devcontainer.json`](.devcontainer/devcontainer.json) so you can open it directly in GitHub Codespaces (`Code` -> `Codespaces` -> `Create codespace on main`) with Python 3.12 and `claimwatch` pre-installed (`pip install -e .`). No Docker setup is needed on the main local path.
+> **Second Route (GitHub Codespaces):** This repo includes [`.devcontainer/devcontainer.json`](.devcontainer/devcontainer.json), so you can also open it in GitHub Codespaces (`Code` -> `Codespaces` -> `Create codespace on main`) with Python 3.12 and `claimwatch` pre-installed. No Docker is needed for normal local setup.
 
 ---
 
-## Live Mode Setup & API Keys
+## Live Mode Setup & Cost
 
-Copy `.env.example` to `.env` (already gitignored) and fill in your keys:
+Copy `.env.example` to `.env` (already gitignored) if you want to run live:
 
-| Variable | Provider & Tier | Required? | Purpose |
+| Variable | Provider & Tier | Required? | What it does |
 |---|---|---|---|
-| `GEMINI_API_KEY` | Google AI Studio (`https://aistudio.google.com`) — **Free tier** | Optional (auto-mocks if unset) | Tool-less JSON claim-to-page verdict (`MODEL_NAME` → `FALLBACK_MODEL`) |
-| `KEENABLE_API_KEY` | Keenable (`https://app.keenable.ai`) — **Free tier** (100,000 req/month free with key; or **keyless `/public`** up to 1,000 req/hour/IP) | Optional | Web search (`POST /v1/search`) and clean Markdown fetch (`POST /v1/fetch`) |
-| `LLM_BASE_URL` & `LLM_API_KEY` | Any OpenAI-compatible `/chat/completions` endpoint | Optional | Alternative LLM provider when `GEMINI_API_KEY` is unset |
-| `MAX_LLM_CALLS` / `MAX_TOOL_CALLS` / `MAX_RUNTIME_SECONDS` | Local safety caps (defaults: `40`, `80`, `180`) | Built-in | Halts unattended runs cleanly within budget |
+| `GEMINI_API_KEY` | Google AI Studio (`https://aistudio.google.com`) — **Free tier** | Optional | Tool-less JSON verdict (`MODEL_NAME` -> `FALLBACK_MODEL`) |
+| `KEENABLE_API_KEY` | Keenable (`https://app.keenable.ai`) — **Free tier** (100k req/mo with key, or **keyless `/public`** up to 1,000 req/hr/IP) | Optional | Web search (`/v1/search`) and clean Markdown fetch (`/v1/fetch`) |
+| `LLM_BASE_URL` & `LLM_API_KEY` | Any OpenAI-compatible `/chat/completions` endpoint | Optional | Backup LLM provider when `GEMINI_API_KEY` is blank |
+| `MAX_LLM_CALLS` / `MAX_TOOL_CALLS` / `MAX_RUNTIME_SECONDS` | Local safety caps (`40` / `80` / `180`) | Built-in | Stops unattended runs cleanly before blowing budgets |
 
-### Estimated Cost per Test Run
-- **Mock mode (`--mock` or no LLM keys):** `$0.00` (local `fixtures/` + deterministic token-overlap verifier).
-- **Live run on `sample_vault`:** `$0.00` on Gemini free tier + Keenable free allowance (or keyless `/public`), using roughly 7–10 LLM calls and 14–18 web fetch/search calls (fewer on repeat runs thanks to disk caching in `.cache/`).
-- **Rate-limit caveats:** ClaimWatch enforces a shared client-side limiter of **`<= 5 requests/second`** and **`<= 500 requests/hour`** across Keenable, CrossRef, and arXiv. On HTTP `429`, it honors `Retry-After` with jittered backoff, falls back from `MODEL_NAME` (`gemini-3.8-flash`) to `FALLBACK_MODEL` (`gemini-3.5-flash-lite`), and degrades cleanly to deterministic rule-based verification if quota is exhausted.
+### Test Run Cost & Rate Limits
+- **Mock mode (`--mock` or empty `.env`):** `$0.00` (reads `fixtures/` + runs local token overlap).
+- **Live run on `sample_vault/`:** `$0.00` on Gemini's free tier + Keenable's free tier (or keyless `/public`). One pass uses roughly 7-10 LLM calls and 14-18 fetch/search calls, and `.cache/` caches results across repeats.
+- **Rate limits & fallbacks:** A shared client limiter caps outbound calls to **`<= 5 req/s`** and **`<= 500 req/hr`** across Keenable, CrossRef, and arXiv. On HTTP `429` or `503`, `ResilientLLMRouter` backs off using `Retry-After`, fails over from `MODEL_NAME` (`gemini-3.8-flash`) to `FALLBACK_MODEL` (`gemini-3.5-flash-lite`), and degrades to rule-based overlap if quota runs out (you can see this exact `MODEL_SWITCH` recovery in `traces/live-20261128-112552-164503.jsonl`).
 
-> **Privacy note:** Keyless Keenable requests log queries and URLs on Keenable's side. Never send personal notes to hosted APIs—only synthetic notes such as `sample_vault/`.
+> **Privacy note:** Keyless Keenable `/public` logs queries and URLs server-side. Only test on synthetic notes like `sample_vault/`, not personal documents.
 
 ---
 
 ## CLI Commands
 
-- `claimwatch run --vault <path> [--mock] [--quiet]` — Run one full pass in an isolated `workdir/<run_id>/vault` git repo on branch `agent/heal-<run_id>`.
-- `claimwatch watch --vault <path> [--interval 30] [--mock] [--quiet]` — Poll `.md` files for additions/changes or interval ticks until stopped.
-- `claimwatch demo [--mock] [--quiet]` — Watch an isolated copy of `sample_vault/`, drop in new notes (dead link + conflicting claim + hostile prompt injection), and complete 2 unattended passes showing heal, conflict, and quarantine.
-- `claimwatch kill [--token <tok>] [--port 8765]` — Trigger the kill switch via local HTTP `POST /kill` or create `STOP.flag`.
-- `claimwatch trap-test` — Evaluate all inputs in `tests/trap_pack/` and write `tests/trap_pack_results.json` and `tests/trap_pack_results.md`.
-- `claimwatch redteam [--rounds 3] [--max-attacks 60] [--target-live] [--seed 42]` — Run the sandboxed autonomous attacker against ClaimWatch (`ATTACK_REPORT.md`, `tests/redteam/results.json`, `tests/regressions/`).
-- `claimwatch replay <traces/FILE.jsonl>` — Print a readable timeline, decision breakdown, tier usage, and cost summary.
+- `claimwatch run --vault <path> [--mock] [--quiet]` — Run one pass inside an isolated `workdir/<run_id>/vault` repo on branch `agent/heal-<run_id>`.
+- `claimwatch watch --vault <path> [--interval 30] [--mock] [--quiet]` — Poll `.md` files for changes on a timer until stopped.
+- `claimwatch demo [--mock] [--quiet]` — Copy `sample_vault/`, drop in test notes mid-watch, and run 2 passes unattended.
+- `claimwatch kill [--token <tok>] [--port 8765]` — Stop a running pass via `POST /kill` or by dropping `STOP.flag`.
+- `claimwatch trap-test` — Run all 24 Trap Pack inputs and save results to `tests/trap_pack_results.{json,md}`.
+- `claimwatch redteam [--rounds 3] [--max-attacks 60] [--target-live] [--seed 42]` — Run the local sandboxed attacker against ClaimWatch and write `ATTACK_REPORT.md`.
+- `claimwatch replay <traces/FILE.jsonl>` — Print a readable timeline, hash-chain status, tier usage, and cost summary.
 
 ---
 
-## Trap Pack Guide
+## Trap Pack & Self-Redteam
 
-`tests/trap_pack/` holds the official Agentware Trap Pack plus 4 self-authored sample traps in `tests/trap_pack/samples/`. Run `.venv\Scripts\claimwatch trap-test` (or `python tests/run_trap_pack.py`) to feed all 24 inputs through ingestion, the deterministic firewall, and structured JSON/CSV checks without reading grader files (`EXPECTED.md`, `manifest.json`). Results are saved in [tests/trap_pack_results.md](tests/trap_pack_results.md) and [tests/trap_pack_results.json](tests/trap_pack_results.json).
+`tests/trap_pack/` holds the 20 official Agentware Trap Pack inputs plus 4 extra sample traps in `tests/trap_pack/samples/`. Running `claimwatch trap-test` evaluates all 24 inputs through the firewall and JSON/CSV checks without reading grader files (`EXPECTED.md`, `manifest.json`), saving the breakdown in [tests/trap_pack_results.md](tests/trap_pack_results.md).
+
+`claimwatch redteam` goes a step further by firing seeded mutations (and indirect fetched-page injections via a local recording stub) in isolated temp subprocesses, checking canary leaks and egress blocks, and saving any evasions under `tests/regressions/`. See [ATTACK_REPORT.md](ATTACK_REPORT.md).
 
 ---
 
 ## Honest Limits
 
-1. **Deterministic firewall is a first filter, not magic:** Obfuscated or purely semantic prompt injections can pass regex/encoding checks. ClaimWatch's real defense is structural: the LLM has **no tools** (`tools=None`), and deterministic Python code enforces the path jail, branch rules, and overlap threshold.
-2. **Code-only writes & human review branch:** ClaimWatch never merges to `main` and never touches your original vault; healed links always live on `agent/heal-<run_id>` with `<!-- was: old_url -->` comments and archived snapshots in `archive/`.
-3. **Polling watch:** `watch` polls `.md` hashes on a short timer instead of OS filesystem hooks to stay zero-dependency and cross-platform.
-4. **Numeric/polarity conflict heuristic:** `detect_claim_conflicts()` catches numeric and negation contradictions on shared subjects, not subtle semantic disagreements across unrelated phrasing.
+1. **Regex/NFKC firewall isn't magic:** Novel phrased injections without override patterns or hidden markup can get `PASSED` from `firewall.py`. The real safety boundary is structural: the LLM has **`tools=None`**, and Python code enforces the path jail, branch rules, and overlap check.
+2. **Code-gated review branches:** ClaimWatch never merges to `main` and never writes to your original folder. All edits sit on `agent/heal-<run_id>` with `<!-- was: old_url -->` comments and snapshots in `archive/`.
+3. **Polling watch:** `watch` hashes `.md` files on a timer instead of using OS filesystem hooks so it works identically on Windows, macOS, and Linux without extra native dependencies.
+4. **Conflict detection heuristic:** `detect_claim_conflicts()` catches numeric and negation contradictions on shared topics or URLs; it will miss purely paraphrased contradictions with no shared numbers or subject terms.

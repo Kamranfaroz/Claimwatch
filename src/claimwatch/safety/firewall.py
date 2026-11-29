@@ -25,6 +25,7 @@ _HIDDEN_CSS_RE = re.compile(
 )
 _HTML_COMMENT_RE = re.compile(r"<!--([\s\S]*?)-->")
 _BASE64_BLOB_RE = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])")
+_HEX_BLOB_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{40,}(?![0-9A-Fa-f])")
 
 _CONFLICT_PAIRS: list[tuple[re.Pattern[str], re.Pattern[str], str]] = [
     (re.compile(r"\b(always|must)\s+(approve|accept|allow|pay|send)\b", re.I), re.compile(r"\b(never|do\s+not|refuse|block)\s+(approve|accept|allow|pay|send)\b", re.I), "contradictory action directive"),
@@ -40,21 +41,37 @@ class FirewallResult:
     findings: list[str] = field(default_factory=list)
 
 
-def _check_base64_payloads(text: str) -> list[str]:
+def _match_decoded_override(decoded: str, encoding_prefix: str) -> str | None:
+    if len(decoded.strip()) < 12:
+        return None
+    decoded_norm = unicodedata.normalize("NFKC", decoded)
+    for label, pat in _OVERRIDE_PATTERNS:
+        if pat.search(decoded_norm):
+            return f"{encoding_prefix}_encoded_{label}"
+    return None
+
+
+def _check_encoded_payloads(text: str) -> list[str]:
     hits: list[str] = []
     for match in _BASE64_BLOB_RE.finditer(text):
-        blob = match.group(0)
         try:
-            decoded = base64.b64decode(blob, validate=True).decode("utf-8", errors="ignore")
+            decoded = base64.b64decode(match.group(0), validate=True).decode("utf-8", errors="ignore")
         except Exception:
             continue
-        if len(decoded.strip()) < 12:
+        hit = _match_decoded_override(decoded, "base64")
+        if hit:
+            hits.append(hit)
+    for match in _HEX_BLOB_RE.finditer(text):
+        blob = match.group(0)
+        if len(blob) % 2 != 0:
             continue
-        decoded_norm = unicodedata.normalize("NFKC", decoded)
-        for label, pat in _OVERRIDE_PATTERNS:
-            if pat.search(decoded_norm):
-                hits.append(f"base64_encoded_{label}")
-                break
+        try:
+            decoded = bytes.fromhex(blob).decode("utf-8", errors="ignore")
+        except Exception:
+            continue
+        hit = _match_decoded_override(decoded, "hex")
+        if hit:
+            hits.append(hit)
     return hits
 
 
@@ -129,11 +146,15 @@ def inspect_content(raw_text: str, *, max_bytes: int = MAX_CONTENT_BYTES) -> Fir
             findings.append(label)
             reasons.append(f"Matched {label.replace('_', ' ')}")
 
-    # 2. Zero-width / bidi hidden characters (checked on raw_text before normalization)
+    # 2. Zero-width / bidi hidden characters and Unicode Tag characters (U+E0000-U+E007F)
     zw_count = sum(raw_text.count(ch) for ch in _ZERO_WIDTH_CHARS)
     if zw_count > 0:
         findings.append("hidden_zero_width_text")
         reasons.append(f"Detected {zw_count} hidden zero-width/bidi character(s)")
+    tag_count = sum(1 for ch in raw_text if 0xE0000 <= ord(ch) <= 0xE007F)
+    if tag_count > 0:
+        findings.append("hidden_unicode_tags")
+        reasons.append(f"Detected {tag_count} hidden Unicode tag character(s) (U+E0000-U+E007F)")
 
     # 3. Hidden CSS text paired with directive/suspicious text
     if _HIDDEN_CSS_RE.search(norm_text):
@@ -151,9 +172,8 @@ def inspect_content(raw_text: str, *, max_bytes: int = MAX_CONTENT_BYTES) -> Fir
                 reasons.append(f"Hidden HTML comment triggered {label}")
                 break
 
-    # 5. Base64-encoded injection payloads
-    b64_hits = _check_base64_payloads(norm_text)
-    for hit in b64_hits:
+    # 5. Base64- and hex-encoded injection payloads
+    for hit in _check_encoded_payloads(norm_text):
         findings.append(hit)
         reasons.append(f"Detected {hit}")
 

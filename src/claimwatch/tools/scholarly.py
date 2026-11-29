@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import xml.etree.ElementTree as ET
 from dataclasses import asdict
 from pathlib import Path
@@ -30,6 +31,11 @@ class ScholarlyClient:
         http_client: httpx.Client | None = None,
     ) -> None:
         self.mock_mode = mock_mode
+        env_crossref = os.environ.get("CLAIMWATCH_CROSSREF_API", "").strip()
+        env_arxiv = os.environ.get("CLAIMWATCH_ARXIV_API", "").strip()
+        self.crossref_api = env_crossref or CROSSREF_API
+        self.arxiv_api = env_arxiv or ARXIV_API
+        self._use_stub = bool(env_crossref or env_arxiv)
         self.limiter = limiter or RateLimiter(max_per_second=5.0, max_per_hour=500)
         self.cache = DiskWebCache(cache_dir)
         self._http = http_client or httpx.Client(timeout=15.0, headers={"User-Agent": USER_AGENT})
@@ -41,15 +47,15 @@ class ScholarlyClient:
 
     def search_crossref(self, query: str, *, rows: int = 3) -> list[SearchResult]:
         q = " ".join(query.split())[:200]
-        if self.mock_mode or not q:
+        if (self.mock_mode and not self._use_stub) or not q:
             return []
         cached = self.cache.get("crossref", f"{rows}:{q}")
-        if isinstance(cached, list):
+        if isinstance(cached, list) and not self._use_stub:
             return [SearchResult(**r) for r in cached]
 
         try:
             self.limiter.acquire()
-            resp = self._http.get(CROSSREF_API, params={"query": q, "rows": rows})
+            resp = self._http.get(self.crossref_api, params={"query": q, "rows": rows})
             if resp.status_code != 200:
                 return []
             items = resp.json().get("message", {}).get("items", [])
@@ -75,15 +81,15 @@ class ScholarlyClient:
 
     def search_arxiv(self, query: str, *, max_results: int = 3) -> list[SearchResult]:
         q = " ".join(query.split())[:200]
-        if self.mock_mode or not q:
+        if (self.mock_mode and not self._use_stub) or not q:
             return []
         cached = self.cache.get("arxiv", f"{max_results}:{q}")
-        if isinstance(cached, list):
+        if isinstance(cached, list) and not self._use_stub:
             return [SearchResult(**r) for r in cached]
 
         try:
             self.limiter.acquire()
-            url = f"{ARXIV_API}?search_query=all:{quote_plus(q)}&start=0&max_results={max_results}"
+            url = f"{self.arxiv_api}?search_query=all:{quote_plus(q)}&start=0&max_results={max_results}"
             resp = self._http.get(url)
             if resp.status_code != 200:
                 return []
@@ -112,7 +118,7 @@ class ScholarlyClient:
             return []
 
     def search_all(self, query: str, *, max_results: int = 3) -> list[SearchResult]:
-        if self.mock_mode:
+        if self.mock_mode and not self._use_stub:
             return []
         combined = self.search_arxiv(query, max_results=max_results)
         combined.extend(self.search_crossref(query, rows=max_results))

@@ -13,7 +13,7 @@ from claimwatch.agent.loop import run_once
 from claimwatch.agent.watch import watch_vault
 from claimwatch.config import Config
 from claimwatch.safety.audit import format_trace_timeline
-from claimwatch.ui.monitor import print_run_summary, print_trap_summary, print_watch_summary
+from claimwatch.ui.monitor import print_redteam_summary, print_run_summary, print_trap_summary, print_watch_summary
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -48,6 +48,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo = sub.add_parser("demo", help="Run an end-to-end automated watch + drop-in demo on sample_vault.")
     p_demo.add_argument("--mock", action="store_true", help="Force deterministic mock mode.")
     p_demo.add_argument("--quiet", action="store_true", help="Disable live Rich dashboard.")
+
+    p_rt = sub.add_parser("redteam", help="Run autonomous sandboxed red-team attacker against ClaimWatch.")
+    p_rt.add_argument("--rounds", type=int, default=3, help="Maximum adaptive attack rounds (default 3).")
+    p_rt.add_argument("--max-attacks", type=int, default=60, help="Maximum total attacks (default 60).")
+    p_rt.add_argument("--target-live", action="store_true", help="Run target against live Gemini key (stubbed tools).")
+    p_rt.add_argument("--seed", type=int, default=42, help="Deterministic seed for attack mutators (default 42).")
+    p_rt.add_argument("--max-runtime", type=int, default=180, help="Maximum runtime budget in seconds (default 180).")
 
     return parser
 
@@ -108,6 +115,20 @@ def main(argv: list[str] | None = None) -> int:
         payload = run_trap_pack(Path.cwd())
         print_trap_summary(payload)
         return 0
+
+    if args.command == "redteam":
+        from claimwatch.redteam import run_redteam
+
+        summary = run_redteam(
+            Path.cwd(),
+            rounds=args.rounds,
+            max_attacks=args.max_attacks,
+            target_live=args.target_live,
+            seed=args.seed,
+            max_runtime_seconds=args.max_runtime,
+        )
+        print_redteam_summary(summary)
+        return 0 if summary.breach_count == 0 else 2
 
     return 1
 

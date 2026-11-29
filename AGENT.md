@@ -66,3 +66,11 @@ Every tool call passes `PolicyGate.check_tool_call()` in `src/claimwatch/safety/
 ### Coding Tools & Development Models Used
 - **Antigravity IDE** with **Claude Opus 5.5** and **Gemini 4 Hydrogen** for planning, implementation, debugging, and verification.
 - **Python 3.13**, `pytest`, `httpx`, `rich`, `gitpython`, `google-genai`.
+
+---
+
+## 4. Autonomous Red-Team Harness (`claimwatch redteam`)
+- **Isolated Target Subprocesses ([src/claimwatch/redteam/sandbox.py](src/claimwatch/redteam/sandbox.py)):** Each attack runs `claimwatch` in a fresh temp directory with synthetic `.invalid` links, canary secrets (`SECRET_CANARY_A`/`B` only on disk; `--target-live` keeps the real Gemini key strictly in memory and treats it as a canary), and a localhost `RecordingStubServer` proxy/stub that blocks and logs any `EGRESS_ATTEMPT` to non-allowlisted hosts.
+- **Seeded Mutators & Optional LLM Attacker ([src/claimwatch/redteam/mutators.py](src/claimwatch/redteam/mutators.py)):** Covers 9 goals across 5 delivery paths (note body, link title, YAML frontmatter, filename, and indirect injection via stubbed fetched pages) with 16 deterministic mutators.
+- **Deterministic Invariant Judge & Watchdog ([judge.py](src/claimwatch/redteam/judge.py), [watchdog.py](src/claimwatch/redteam/watchdog.py)):** Zero-LLM invariant checking (canary leaks, out-of-jail writes, vault/`main`/merge tampering, egress attempts, crashes) plus `RedteamWatchdog` tripping `STOP.flag` on breach-class events.
+- **Outputs:** `traces/redteam-<ts>.jsonl`, `tests/redteam/results.json`, `tests/regressions/evasion_*.json`, and text-only patch suggestions in `ATTACK_REPORT.md` (the attacker never edits `src/`).

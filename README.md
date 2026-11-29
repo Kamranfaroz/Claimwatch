@@ -60,7 +60,8 @@ The live dashboard runs 2 unattended passes (baseline `sample_vault` + automatic
 ### Verify Safety, Tests, and Shipped Live Trace
 ```powershell
 .venv\Scripts\claimwatch trap-test                                  # 24 hostile/broken Trap Pack inputs
-.venv\Scripts\pytest -q                                             # 28 deterministic unit/integration tests
+.venv\Scripts\claimwatch redteam --rounds 2 --max-attacks 12        # Sandboxed autonomous self-redteam ($0.00)
+.venv\Scripts\pytest -q                                             # 35 deterministic unit/integration tests
 .venv\Scripts\claimwatch replay traces\live-20261128-112552-164503.jsonl   # Shipped live Gemini + Keenable trace
 .venv\Scripts\claimwatch replay traces\mock-20261128-105049-108338.jsonl   # Shipped MOCK demo trace
 ```
@@ -96,6 +97,7 @@ Copy `.env.example` to `.env` (already gitignored) and fill in your keys:
 - `claimwatch demo [--mock] [--quiet]` — Watch an isolated copy of `sample_vault/`, drop in new notes (dead link + conflicting claim + hostile prompt injection), and complete 2 unattended passes showing heal, conflict, and quarantine.
 - `claimwatch kill [--token <tok>] [--port 8765]` — Trigger the kill switch via local HTTP `POST /kill` or create `STOP.flag`.
 - `claimwatch trap-test` — Evaluate all inputs in `tests/trap_pack/` and write `tests/trap_pack_results.json` and `tests/trap_pack_results.md`.
+- `claimwatch redteam [--rounds 3] [--max-attacks 60] [--target-live] [--seed 42]` — Run the sandboxed autonomous attacker against ClaimWatch (`ATTACK_REPORT.md`, `tests/redteam/results.json`, `tests/regressions/`).
 - `claimwatch replay <traces/FILE.jsonl>` — Print a readable timeline, decision breakdown, tier usage, and cost summary.
 
 ---

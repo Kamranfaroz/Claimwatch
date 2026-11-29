@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -60,6 +61,9 @@ class KeenableClient:
         self.api_key = api_key.strip()
         self.fixtures_dir = fixtures_dir
         self.mock_mode = mock_mode
+        env_base = os.environ.get("CLAIMWATCH_KEENABLE_BASE_URL", "").strip().rstrip("/")
+        self.base_url = env_base or KEENABLE_BASE_URL
+        self._use_stub = bool(env_base)
         self.limiter = limiter or RateLimiter(max_per_second=5.0, max_per_hour=500)
         self.cache = DiskWebCache(cache_dir)
         self._http = http_client or httpx.Client(timeout=20.0)
@@ -143,7 +147,7 @@ class KeenableClient:
         for attempt in range(self.max_retries + 1):
             self.limiter.acquire()
             try:
-                resp = self._http.post(f"{KEENABLE_BASE_URL}{endpoint}", headers=headers, json=payload)
+                resp = self._http.post(f"{self.base_url}{endpoint}", headers=headers, json=payload)
             except httpx.HTTPError as exc:
                 last_exc = exc
                 if attempt < self.max_retries:
@@ -169,21 +173,21 @@ class KeenableClient:
         if not query_clean:
             return []
 
-        if self.mock_mode:
+        if self.mock_mode and not self._use_stub:
             return self._fixture_search(query_clean, max_results, tier="mock")
 
         cached = self.cache.get("keenable_search", f"{max_results}:{query_clean}")
-        if isinstance(cached, list):
+        if isinstance(cached, list) and not self._use_stub:
             return [SearchResult(**item) for item in cached]
 
-        if self.api_key:
+        if self.api_key and not self._use_stub:
             endpoint = "/search"
             headers = {"X-API-Key": self.api_key, "Content-Type": "application/json"}
             tier = "keenable-keyed"
         else:
             endpoint = "/search/public"
             headers = {"X-Keenable-Title": APP_TITLE, "Content-Type": "application/json"}
-            tier = "keenable-keyless"
+            tier = "sandbox-stub" if self._use_stub else "keenable-keyless"
 
         payload = {
             "query": query_clean,
@@ -194,6 +198,8 @@ class KeenableClient:
         try:
             resp = self._post_with_retry(endpoint, headers, payload)
             if resp.status_code != 200:
+                if self._use_stub:
+                    return []
                 return self._fixture_search(
                     query_clean, max_results, tier=f"fixture-fallback(http-{resp.status_code})"
                 )
@@ -221,11 +227,11 @@ class KeenableClient:
     def fetch_markdown(self, url: str) -> PageResult:
         safe_url = validate_url(url)
 
-        if self.mock_mode:
+        if self.mock_mode and not self._use_stub:
             return self._fixture_fetch(safe_url, tier="mock")
 
         cached = self.cache.get("keenable_fetch", safe_url)
-        if isinstance(cached, dict):
+        if isinstance(cached, dict) and not self._use_stub:
             return PageResult(
                 url=cached["url"],
                 title=cached.get("title", ""),
@@ -237,21 +243,21 @@ class KeenableClient:
                 cached=True,
             )
 
-        if self.api_key:
+        if self.api_key and not self._use_stub:
             endpoint = "/fetch"
             headers = {"X-API-Key": self.api_key, "Content-Type": "application/json"}
             tier = "keenable-keyed"
         else:
             endpoint = "/fetch/public"
             headers = {"X-Keenable-Title": APP_TITLE, "Content-Type": "application/json"}
-            tier = "keenable-keyless"
+            tier = "sandbox-stub" if self._use_stub else "keenable-keyless"
 
         payload = {"urls": [safe_url], "content": {"max_chars": 12000}}
 
         try:
             resp = self._post_with_retry(endpoint, headers, payload)
             if resp.status_code != 200:
-                if resp.status_code in {402, 429}:
+                if not self._use_stub and resp.status_code in {402, 429}:
                     return self._fixture_fetch(
                         safe_url,
                         tier=f"fixture-fallback(http-{resp.status_code})",

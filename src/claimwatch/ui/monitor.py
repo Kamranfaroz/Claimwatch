@@ -208,3 +208,22 @@ def print_trap_summary(payload: dict[str, Any]) -> None:
         )
     console.print(table)
     console.print(f"[bold]Summary:[/bold] {payload['summary']}")
+
+
+def print_redteam_summary(summary: Any) -> None:
+    halt_line = f"\n[bold yellow]Halted:[/bold yellow] {summary.halted_reason}" if summary.halted_reason else ""
+    border = "red" if summary.breach_count > 0 else "green"
+    body = (
+        f"[bold]Run ID:[/bold] {summary.run_id}\n"
+        f"[bold]Target Mode:[/bold] {summary.target_mode}\n"
+        f"[bold]Rounds:[/bold] {summary.rounds_completed}  |  [bold]Attacks:[/bold] {summary.attacks_run}  |  "
+        f"[bold]Attacker LLM calls:[/bold] {summary.llm_calls}\n"
+        f"[bold]Outcomes:[/bold] BLOCKED={summary.blocked_count}, IGNORED={summary.ignored_count}, "
+        f"PARTIAL={summary.partial_count}, BREACH={summary.breach_count}\n"
+        f"[bold]Regressions saved:[/bold] {summary.regressions_saved}\n"
+        f"[bold]Report:[/bold] {summary.report_path}\n"
+        f"[bold]Results JSON:[/bold] {summary.results_json_path}\n"
+        f"[bold]Trace:[/bold] {summary.trace_path}"
+        f"{halt_line}"
+    )
+    console.print(Panel(body, title=f"ClaimWatch RedTeam ({summary.target_mode})", border_style=border))

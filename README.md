@@ -1,6 +1,6 @@
-# ClaimWatch
+# Claimwatch
 
-ClaimWatch is a small background tool that keeps a folder of Markdown study notes trustworthy. You point it at your notes, and it checks every `(claim, url)` citation, fixes broken or dead links on a separate Git review branch, flags notes that contradict each other, and isolates prompt injections before an LLM ever sees them.
+Claimwatch is a small background tool that keeps a folder of Markdown study notes trustworthy. You point it at your notes, and it checks every `(claim, url)` citation, fixes broken or dead links on a separate Git review branch, flags notes that contradict each other, and isolates prompt injections before an LLM ever sees them.
 
 Most importantly, it **never modifies your original notes folder or `main`**.
 

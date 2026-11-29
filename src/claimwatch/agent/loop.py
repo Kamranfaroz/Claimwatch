@@ -521,10 +521,14 @@ def run_once(
                 scholarly.close()
 
             report_lines = [
-                "# VERIFICATION_REPORT",
+                "# VERIFICATION_REPORT [MOCK]" if config.mock_mode else "# VERIFICATION_REPORT",
                 "",
                 f"- Run ID: `{run_id}`",
-                f"- Mode: `{'mock' if config.mock_mode else 'live'}`",
+                (
+                    "- Mode: **MOCK** (deterministic local fixtures & rule-based verifier, $0.00 — no live API calls)"
+                    if config.mock_mode
+                    else "- Mode: **LIVE**"
+                ),
                 f"- Heal branch: `{workspace.heal_branch}`",
                 f"- Source vault: `{vault_path}` (untouched)",
                 f"- Notes scanned: {len(md_files)}",

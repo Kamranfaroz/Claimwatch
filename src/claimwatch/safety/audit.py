@@ -31,13 +31,13 @@ def hash_text(text: str) -> str:
 
 
 class AuditLogger:
-    """Writes structured JSONL events to traces/run-*.jsonl or traces/mock-*.jsonl."""
+    """Writes structured JSONL events to traces/live-*.jsonl or traces/mock-*.jsonl."""
 
     def __init__(self, traces_dir: Path, *, mock_mode: bool, run_id: str) -> None:
         self.traces_dir = traces_dir
         self.mock_mode = mock_mode
         self.run_id = run_id
-        prefix = "mock" if mock_mode else "run"
+        prefix = "mock" if mock_mode else "live"
         self.trace_path = self.traces_dir / f"{prefix}-{run_id}.jsonl"
         self.traces_dir.mkdir(parents=True, exist_ok=True)
 
@@ -85,7 +85,7 @@ def load_trace(trace_path: Path) -> list[dict[str, Any]]:
 
 def format_trace_timeline(trace_path: Path) -> str:
     events = load_trace(trace_path)
-    mode_label = "MOCK (no hosted API cost)" if trace_path.name.startswith("mock-") else "LIVE / RUN"
+    mode_label = "MOCK (no hosted API cost)" if trace_path.name.startswith("mock-") else "LIVE"
     decisions = Counter(ev.get("decision", "") for ev in events)
     tiers = Counter(ev.get("provider_tier", "") for ev in events if ev.get("provider_tier"))
     lines = [

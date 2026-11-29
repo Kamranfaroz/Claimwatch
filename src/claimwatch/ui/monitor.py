@@ -115,10 +115,18 @@ class LiveMonitor:
     def build_renderable(self) -> Group:
         elapsed = round(time.monotonic() - self.start_time, 1)
         kill_style = "bold red" if "TRIGGERED" in self.kill_status else "bold green"
+        is_mock = self.mode.lower() == "mock"
+        mode_display = "[bold yellow]MOCK[/bold yellow]" if is_mock else "LIVE"
+        tier_display = (
+            f"MOCK ({self.provider_tier})"
+            if is_mock and "MOCK" not in self.provider_tier.upper()
+            else self.provider_tier
+        )
+        panel_title = "ClaimWatch Live Monitor [MOCK]" if is_mock else "ClaimWatch Live Monitor"
 
         status_text = (
-            f"[bold]Run:[/bold] {self.run_id}  |  [bold]Mode:[/bold] {self.mode}  |  "
-            f"[bold]Tier:[/bold] {self.provider_tier}  |  [bold]Cost:[/bold] {self.cost_usd}\n"
+            f"[bold]Run:[/bold] {self.run_id}  |  [bold]Mode:[/bold] {mode_display}  |  "
+            f"[bold]Tier:[/bold] {tier_display}  |  [bold]Cost:[/bold] {self.cost_usd}\n"
             f"[bold]File:[/bold] {self.active_file}  |  [bold]Step:[/bold] {self.current_step}\n"
             f"[bold]Caps:[/bold] LLM {self.llm_calls}/{self.max_llm_calls} · "
             f"Tools {self.tool_calls}/{self.max_tool_calls} · "
@@ -137,16 +145,24 @@ class LiveMonitor:
         table.add_column("Tier", no_wrap=True)
 
         for row in self.recent:
-            table.add_row(row.step, row.target, row.decision, row.reason, row.tier)
+            row_tier = f"MOCK/{row.tier}" if is_mock and "MOCK" not in row.tier.upper() else row.tier
+            table.add_row(row.step, row.target, row.decision, row.reason, row_tier)
 
-        return Group(Panel(status_text, title="ClaimWatch Live Monitor", border_style="cyan"), table)
+        return Group(Panel(status_text, title=panel_title, border_style="cyan"), table)
 
 
 def print_run_summary(result: Any) -> None:
     kill_line = f"\n[bold red]Halted:[/bold red] {result.halted_reason}" if result.halted_reason else ""
+    is_mock = str(result.mode).lower() == "mock"
+    panel_title = "ClaimWatch [MOCK]" if is_mock else "ClaimWatch"
+    mode_display = (
+        "[bold yellow]MOCK (deterministic fixtures & rules, no live API calls)[/bold yellow]"
+        if is_mock
+        else "LIVE"
+    )
     body = (
         f"[bold]Run ID:[/bold] {result.run_id}\n"
-        f"[bold]Mode:[/bold] {result.mode}\n"
+        f"[bold]Mode:[/bold] {mode_display}\n"
         f"[bold]Notes scanned:[/bold] {result.notes_scanned}  |  [bold]Citations:[/bold] {result.citations_found}\n"
         f"[bold]Results:[/bold] VALID={result.valid_count}, HEALED={result.healed_count}, "
         f"NEEDS_REVIEW={result.needs_review_count}, CONFLICT={result.conflict_count}, "
@@ -157,15 +173,17 @@ def print_run_summary(result: Any) -> None:
         f"[bold]Trace:[/bold] {result.trace_path}"
         f"{kill_line}"
     )
-    console.print(Panel(body, title="ClaimWatch", border_style="cyan"))
+    console.print(Panel(body, title=panel_title, border_style="cyan"))
 
 
 def print_watch_summary(summary: Any) -> None:
+    is_mock = bool(summary.results and str(summary.results[-1].mode).lower() == "mock")
+    panel_title = "ClaimWatch Watch Summary [MOCK]" if is_mock else "ClaimWatch Watch Summary"
     console.print(
         Panel(
             f"[bold]Passes completed:[/bold] {summary.passes_completed}\n"
             f"[bold]Stopped:[/bold] {summary.stopped_reason}",
-            title="ClaimWatch Watch Summary",
+            title=panel_title,
             border_style="cyan",
         )
     )

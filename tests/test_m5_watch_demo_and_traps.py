@@ -7,7 +7,7 @@ from pathlib import Path
 from claimwatch.agent.demo import run_demo
 from claimwatch.agent.watch import watch_vault
 from claimwatch.config import Config
-from tests.run_trap_pack import run_trap_pack
+from claimwatch.safety.trap_runner import run_trap_pack
 
 
 def _isolated_cfg(repo_root: Path, tmp_path: Path) -> Config:

@@ -6,31 +6,25 @@ Track: **Research & Study** (Agentware 2026) · License: **MIT**
 
 ---
 
-## Quickstart (Under 15 Minutes, Zero Keys Required)
+## 15-Minute Judge Quickstart (Zero API Keys Required)
 
-ClaimWatch runs end-to-end with **no API keys and `$0.00` cost** using `--mock` (and automatically falls back to mock mode whenever no LLM key is configured).
+ClaimWatch runs end-to-end with **no API keys and `$0.00` cost** using `--mock` (and automatically falls back to `MOCK` mode whenever no LLM key is set; optional live Keenable `/public` routes are also keyless). Anything synthetic is labelled **`MOCK`** in the live monitor, `VERIFICATION_REPORT.md`, console summary, and `traces/mock-*.jsonl` filenames.
 
 ### Windows PowerShell
 ```powershell
+# 1. Clone
 git clone https://github.com/Kamranfaroz/Claimwatch.git
 cd Claimwatch
+
+# 2. Install
 python -m venv .venv
 .venv\Scripts\python -m pip install -e .
 
-# 1. Run automated demo (watches a copy of sample_vault, drops in a new note, shows heal + conflict + quarantine)
+# 3. Copy .env.example (leave keys blank for $0.00 mock judge run)
+Copy-Item .env.example .env
+
+# 4. Run the automated 2-cycle demo
 .venv\Scripts\claimwatch demo --mock
-
-# 2. Run a single verification pass on sample_vault
-.venv\Scripts\claimwatch run --vault sample_vault --mock
-
-# 3. Run the Trap Pack safety harness (24 hostile/broken inputs)
-.venv\Scripts\claimwatch trap-test
-
-# 4. Run the deterministic test suite
-.venv\Scripts\python -m pytest
-
-# 5. Replay any audit trace timeline
-.venv\Scripts\claimwatch replay traces\mock-<timestamp>.jsonl
 ```
 
 ### macOS / Linux
@@ -39,10 +33,39 @@ git clone https://github.com/Kamranfaroz/Claimwatch.git
 cd Claimwatch
 python3 -m venv .venv
 .venv/bin/pip install -e .
+cp .env.example .env
 .venv/bin/claimwatch demo --mock
-.venv/bin/claimwatch trap-test
-.venv/bin/pytest
 ```
+
+### Expected Output (`claimwatch demo --mock`)
+The live dashboard runs 2 unattended passes (baseline `sample_vault` + automatic drop-in note with a dead link, conflicting claim, and hidden prompt injection) and finishes with:
+```text
+┌────────────────────── ClaimWatch Watch Summary [MOCK] ──────────────────────┐
+│ Passes completed: 2                                                         │
+│ Stopped: Completed 2 cycle(s)                                               │
+└─────────────────────────────────────────────────────────────────────────────┘
+┌───────────────────────────── ClaimWatch [MOCK] ─────────────────────────────┐
+│ Run ID: <timestamp>                                                         │
+│ Mode: MOCK (deterministic fixtures & rules, no live API calls)              │
+│ Notes scanned: 6  |  Citations: 10                                          │
+│ Results: VALID=3, HEALED=3, NEEDS_REVIEW=1, CONFLICT=3, QUARANTINED=1,      │
+│ ERROR=0                                                                     │
+│ Caps used: LLM=9, Tools=18, Cost=$0.00                                      │
+│ Heal branch: agent/heal-<timestamp>                                         │
+│ Report: .../workdir/<timestamp>/vault/VERIFICATION_REPORT.md                │
+│ Trace:  .../traces/mock-<timestamp>.jsonl                                   │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Verify Safety, Tests, and Shipped Live Trace
+```powershell
+.venv\Scripts\claimwatch trap-test                                  # 24 hostile/broken Trap Pack inputs
+.venv\Scripts\pytest -q                                             # 28 deterministic unit/integration tests
+.venv\Scripts\claimwatch replay traces\live-20261128-112552-164503.jsonl   # Shipped live Gemini + Keenable trace
+.venv\Scripts\claimwatch replay traces\mock-20261128-105049-108338.jsonl   # Shipped MOCK demo trace
+```
+
+> **Second Route — GitHub Codespaces:** This repository includes [`.devcontainer/devcontainer.json`](.devcontainer/devcontainer.json) so you can open it directly in GitHub Codespaces (`Code` -> `Codespaces` -> `Create codespace on main`) with Python 3.12 and `claimwatch` pre-installed (`pip install -e .`). No Docker setup is needed on the main local path.
 
 ---
 

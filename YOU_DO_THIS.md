@@ -43,7 +43,7 @@ The agent will confirm these commands after M6.
    .venv\Scripts\claimwatch demo
    ```
 
-**It worked if:** `traces\` has a non-mock trace showing Gemini and Keenable, and step 3 takes under 15 minutes.
+**It worked if:** `traces\` has a non-mock `live-*.jsonl` trace showing Gemini and Keenable, and step 3 takes under 15 minutes.
 
 ### 3. Record the demo, 3 minutes max (Check-in E, shot list confirmed)
 Deadline: **Mon 30 Nov, 12:30 UTC = 6:00 PM IST**

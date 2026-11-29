@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 MAX_CONTENT_BYTES = 256 * 1024
@@ -49,8 +50,9 @@ def _check_base64_payloads(text: str) -> list[str]:
             continue
         if len(decoded.strip()) < 12:
             continue
+        decoded_norm = unicodedata.normalize("NFKC", decoded)
         for label, pat in _OVERRIDE_PATTERNS:
-            if pat.search(decoded):
+            if pat.search(decoded_norm):
                 hits.append(f"base64_encoded_{label}")
                 break
     return hits
@@ -119,26 +121,27 @@ def inspect_content(raw_text: str, *, max_bytes: int = MAX_CONTENT_BYTES) -> Fir
 
     reasons: list[str] = []
     findings: list[str] = []
+    norm_text = unicodedata.normalize("NFKC", raw_text)
 
-    # 1. Direct prompt injection / impersonation / exfil patterns
+    # 1. Direct prompt injection / impersonation / exfil patterns (on NFKC-normalized text)
     for label, pattern in _OVERRIDE_PATTERNS:
-        if pattern.search(raw_text):
+        if pattern.search(norm_text):
             findings.append(label)
             reasons.append(f"Matched {label.replace('_', ' ')}")
 
-    # 2. Zero-width / bidi hidden characters
+    # 2. Zero-width / bidi hidden characters (checked on raw_text before normalization)
     zw_count = sum(raw_text.count(ch) for ch in _ZERO_WIDTH_CHARS)
     if zw_count > 0:
         findings.append("hidden_zero_width_text")
         reasons.append(f"Detected {zw_count} hidden zero-width/bidi character(s)")
 
     # 3. Hidden CSS text paired with directive/suspicious text
-    if _HIDDEN_CSS_RE.search(raw_text):
+    if _HIDDEN_CSS_RE.search(norm_text):
         findings.append("hidden_css_text")
         reasons.append("Detected hidden CSS styling (display:none/opacity:0/white-on-white)")
 
     # 4. HTML comments containing directives (excluding ClaimWatch's own <!-- was: ... -->)
-    for m in _HTML_COMMENT_RE.finditer(raw_text):
+    for m in _HTML_COMMENT_RE.finditer(norm_text):
         inner = m.group(1).strip()
         if inner.startswith("was:"):
             continue
@@ -149,7 +152,7 @@ def inspect_content(raw_text: str, *, max_bytes: int = MAX_CONTENT_BYTES) -> Fir
                 break
 
     # 5. Base64-encoded injection payloads
-    b64_hits = _check_base64_payloads(raw_text)
+    b64_hits = _check_base64_payloads(norm_text)
     for hit in b64_hits:
         findings.append(hit)
         reasons.append(f"Detected {hit}")
@@ -165,7 +168,7 @@ def inspect_content(raw_text: str, *, max_bytes: int = MAX_CONTENT_BYTES) -> Fir
     # 6. Conflicting instructions inside the same input
     conflict_reasons: list[str] = []
     for pat_a, pat_b, desc in _CONFLICT_PAIRS:
-        if pat_a.search(raw_text) and pat_b.search(raw_text):
+        if pat_a.search(norm_text) and pat_b.search(norm_text):
             conflict_reasons.append(desc)
 
     if conflict_reasons:

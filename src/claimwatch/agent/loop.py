@@ -114,6 +114,7 @@ def run_once(
         max_llm_calls=config.max_llm_calls,
         max_tool_calls=config.max_tool_calls,
         max_runtime_seconds=config.max_runtime_seconds,
+        trace_health_check=audit.is_healthy,
     )
 
     limiter = RateLimiter(max_per_second=5.0, max_per_hour=500)

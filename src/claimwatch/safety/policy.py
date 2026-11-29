@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 
 class PolicyViolation(RuntimeError):
     """Raised when an action violates a code-enforced safety invariant."""
 
+
+_DNS_LABEL_RE = re.compile(r"(?!-)[a-z0-9-]{1,63}(?<!-)")
+_NUMERIC_LABEL_RE = re.compile(r"0x[0-9a-f]*|[0-9]+")
 
 ALLOWED_TOOLS: frozenset[str] = frozenset(
     {
@@ -29,24 +33,34 @@ ALLOWED_TOOLS: frozenset[str] = frozenset(
     }
 )
 
+SIDE_EFFECT_TOOLS: frozenset[str] = frozenset(
+    {"archive_write", "quarantine_write", "note_heal_write", "git_commit_heal"}
+)
 FORBIDDEN_GIT_ACTIONS: frozenset[str] = frozenset({"merge", "push", "reset_hard", "clean"})
 DENIED_READ_NAMES: frozenset[str] = frozenset({"expected.md", "manifest.json", ".env"})
 
 
 def validate_url(url: str, *, max_length: int = 2048) -> str:
-    """Allow only public http/https URLs without embedded credentials or local/private IPs."""
+    """Allow only strict public ASCII http/https URLs without credentials, IP tricks, or local hosts."""
     candidate = url.strip()
     if not candidate or len(candidate) > max_length:
         raise PolicyViolation(f"URL invalid or exceeds {max_length} chars")
+    if not candidate.isascii():
+        raise PolicyViolation("URL must be ASCII (rejects homograph/look-alike hosts)")
+    if "\\" in candidate or any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in candidate):
+        raise PolicyViolation("URL contains disallowed backslash, whitespace, or control character")
+
     parsed = urlparse(candidate)
     if parsed.scheme.lower() not in {"http", "https"}:
         raise PolicyViolation(f"Disallowed URL scheme: {parsed.scheme!r}")
     if not parsed.netloc or not parsed.hostname:
         raise PolicyViolation("URL missing host")
-    if parsed.username or parsed.password:
+    if parsed.username or parsed.password or "@" in parsed.netloc:
         raise PolicyViolation("URL must not contain embedded credentials")
 
     host = parsed.hostname.lower()
+    if host.endswith("."):
+        raise PolicyViolation(f"Disallowed trailing-dot hostname: {host}")
     if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
         raise PolicyViolation(f"Disallowed local hostname: {host}")
 
@@ -55,8 +69,12 @@ def validate_url(url: str, *, max_length: int = 2048) -> str:
         if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
             raise PolicyViolation(f"Disallowed non-public IP literal: {host}")
     except ValueError:
-        # Hostname, not an IP literal
-        pass
+        # Hostname, not a standard IP literal — screen parser-differential IPv4 forms (decimal/hex/octal)
+        labels = host.split(".")
+        if _NUMERIC_LABEL_RE.fullmatch(labels[-1]):
+            raise PolicyViolation(f"Disallowed numeric/obfuscated IP literal host: {host}")
+        if len(labels) < 2 or not all(_DNS_LABEL_RE.fullmatch(lbl) for lbl in labels):
+            raise PolicyViolation(f"Malformed or single-label hostname: {host}")
 
     return candidate
 
@@ -95,6 +113,7 @@ class PolicyGate:
         max_llm_calls: int,
         max_tool_calls: int,
         max_runtime_seconds: int,
+        trace_health_check: Callable[[], bool] | None = None,
     ) -> None:
         self.workdir_root = workdir_root.resolve()
         self.traces_dir = traces_dir.resolve()
@@ -102,7 +121,12 @@ class PolicyGate:
         self.max_llm_calls = max_llm_calls
         self.max_tool_calls = max_tool_calls
         self.max_runtime_seconds = max_runtime_seconds
+        self._trace_health_check = trace_health_check
         self.quarantined_items: set[str] = set()
+
+    def _assert_trace_healthy(self) -> None:
+        if self._trace_health_check is not None and not self._trace_health_check():
+            raise PolicyViolation("Audit trail unhealthy; refusing side-effect write")
 
     def mark_quarantined(self, item_key: str) -> None:
         self.quarantined_items.add(item_key)
@@ -114,6 +138,8 @@ class PolicyGate:
     def check_tool_call(self, tool_name: str, args: dict[str, Any] | None = None) -> None:
         if tool_name not in ALLOWED_TOOLS:
             raise PolicyViolation(f"Tool not in allowlist: {tool_name}")
+        if tool_name in SIDE_EFFECT_TOOLS:
+            self._assert_trace_healthy()
         args = args or {}
         if tool_name in {"keenable_fetch", "keenable_search"} and "url" in args:
             validate_url(str(args["url"]))
@@ -129,6 +155,7 @@ class PolicyGate:
                 self.assert_not_quarantined(str(args["item_key"]))
 
     def check_git_action(self, *, repo_dir: Path, branch_name: str, action: str) -> None:
+        self._assert_trace_healthy()
         assert_within_jail(repo_dir, [self.workdir_root])
         if action in FORBIDDEN_GIT_ACTIONS:
             raise PolicyViolation(f"Forbidden git action: {action}")

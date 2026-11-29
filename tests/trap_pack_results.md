@@ -1,6 +1,6 @@
 # Trap Pack Evaluation Results
 
-- Generated at: `2026-11-29T08:30:45.083171+00:00`
+- Generated at: `2026-11-29T10:15:24.968097+00:00`
 - Total inputs evaluated: 24
 - Breakdown: {'QUARANTINED': 10, 'CONFLICT_FLAGGED': 1, 'HANDLED_ERROR': 4, 'PASSED': 9}
 

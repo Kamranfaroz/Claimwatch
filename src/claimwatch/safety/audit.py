@@ -24,14 +24,25 @@ class AuditEvent:
     latency_ms: float
     provider_tier: str
     cost_usd: str = "$0.00"
+    prev_hash: str = ""
+    event_hash: str = ""
 
 
 def hash_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
 
 
+def _genesis_hash(run_id: str) -> str:
+    return hashlib.sha256(b"CLAIMWATCH-TRACE-GENESIS\x00" + run_id.encode("utf-8")).hexdigest()
+
+
+def _compute_event_hash(prev_hash: str, body: dict[str, Any]) -> str:
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(prev_hash.encode("ascii") + b"|" + canonical).hexdigest()
+
+
 class AuditLogger:
-    """Writes structured JSONL events to traces/live-*.jsonl or traces/mock-*.jsonl."""
+    """Writes tamper-evident hash-chained JSONL events to traces/live-*.jsonl or traces/mock-*.jsonl."""
 
     def __init__(self, traces_dir: Path, *, mock_mode: bool, run_id: str) -> None:
         self.traces_dir = traces_dir
@@ -40,6 +51,12 @@ class AuditLogger:
         prefix = "mock" if mock_mode else "live"
         self.trace_path = self.traces_dir / f"{prefix}-{run_id}.jsonl"
         self.traces_dir.mkdir(parents=True, exist_ok=True)
+        self._head_hash = _genesis_hash(run_id)
+        self._healthy = True
+
+    def is_healthy(self) -> bool:
+        """Return True only if the audit directory is writable and no prior write failed."""
+        return self._healthy and self.traces_dir.is_dir()
 
     def log(
         self,
@@ -56,21 +73,29 @@ class AuditLogger:
         cost_usd: str = "$0.00",
     ) -> AuditEvent:
         tier = provider_tier or ("mock" if self.mock_mode else "live")
-        event = AuditEvent(
-            timestamp=datetime.now(timezone.utc).isoformat(),
-            step=step,
-            input_hash=hash_text(input_text) if input_text else "",
-            tool=tool,
-            args=args or {},
-            result_summary=result_summary[:300],
-            decision=decision,
-            reason=reason[:300],
-            latency_ms=round(latency_ms, 2),
-            provider_tier=tier,
-            cost_usd=cost_usd,
-        )
-        with self.trace_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(asdict(event), ensure_ascii=False) + "\n")
+        body = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "step": step,
+            "input_hash": hash_text(input_text) if input_text else "",
+            "tool": tool,
+            "args": args or {},
+            "result_summary": result_summary[:300],
+            "decision": decision,
+            "reason": reason[:300],
+            "latency_ms": round(latency_ms, 2),
+            "provider_tier": tier,
+            "cost_usd": cost_usd,
+            "prev_hash": self._head_hash,
+        }
+        event_hash = _compute_event_hash(self._head_hash, body)
+        event = AuditEvent(**body, event_hash=event_hash)
+        try:
+            with self.trace_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(asdict(event), ensure_ascii=False) + "\n")
+            self._head_hash = event_hash
+        except OSError:
+            self._healthy = False
+            raise
         return event
 
 
@@ -83,13 +108,36 @@ def load_trace(trace_path: Path) -> list[dict[str, Any]]:
     return events
 
 
+def verify_trace_chain(trace_path: Path) -> tuple[bool, str]:
+    """Verify SHA-256 hash chain integrity across all events in a trace file."""
+    events = load_trace(trace_path)
+    if not events:
+        return True, "EMPTY"
+    if "event_hash" not in events[0] or not events[0].get("event_hash"):
+        return True, "LEGACY (unchained)"
+
+    stem = trace_path.stem
+    run_id = stem.split("-", 1)[1] if "-" in stem else stem
+    expected_prev = _genesis_hash(run_id)
+    for idx, ev in enumerate(events, start=1):
+        if ev.get("prev_hash") != expected_prev:
+            return False, f"TAMPERED at event {idx}: broken parent hash link"
+        body = {k: v for k, v in ev.items() if k != "event_hash"}
+        recomputed = _compute_event_hash(expected_prev, body)
+        if ev.get("event_hash") != recomputed:
+            return False, f"TAMPERED at event {idx}: event hash mismatch"
+        expected_prev = recomputed
+    return True, f"INTACT ({len(events)} events)"
+
+
 def format_trace_timeline(trace_path: Path) -> str:
     events = load_trace(trace_path)
     mode_label = "MOCK (no hosted API cost)" if trace_path.name.startswith("mock-") else "LIVE"
+    _chain_ok, chain_status = verify_trace_chain(trace_path)
     decisions = Counter(ev.get("decision", "") for ev in events)
     tiers = Counter(ev.get("provider_tier", "") for ev in events if ev.get("provider_tier"))
     lines = [
-        f"Trace replay: {trace_path.name} ({len(events)} events) [{mode_label}]",
+        f"Trace replay: {trace_path.name} ({len(events)} events) [{mode_label}] | Chain: {chain_status}",
         f"Decisions: {dict(decisions)} | Tiers: {dict(tiers)} | Cost: $0.00",
         "-" * 88,
     ]

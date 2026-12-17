@@ -31,6 +31,7 @@ from claimwatch.safety.cassette import (
     serialize_verdict,
 )
 from claimwatch.safety.firewall import inspect_content, inspect_sidecar_bytes
+from claimwatch.safety.grounding import GroundingResult, verify_grounding
 from claimwatch.safety.killswitch import KillSwitch, KillSwitchTriggered
 from claimwatch.safety.policy import PolicyGate, assert_safe_read, validate_url
 from claimwatch.safety.sanitize import (
@@ -119,16 +120,37 @@ def _write_archive(
     return a_path
 
 
-def _verdict_passes_live_threshold(verdict: LLMVerdict, overlap: float, config: Config) -> bool:
+def _format_evidence_cell(grounding: GroundingResult | None) -> str:
+    if grounding is None or not grounding.ok or not grounding.evidence_span:
+        return "-"
+    snippet = sanitize_report_cell(grounding.evidence_span, max_len=90)
+    return f'"{snippet}" [{grounding.evidence_start}:{grounding.evidence_end}]'
+
+
+def _verdict_passes_live_threshold(
+    verdict: LLMVerdict,
+    overlap: float,
+    config: Config,
+    grounding: GroundingResult | None = None,
+) -> bool:
     if verdict.degraded or not verdict.supports:
+        return False
+    if grounding is not None and not grounding.ok:
         return False
     if config.mock_mode:
         return overlap >= VALID_OVERLAP_THRESHOLD
     return verdict.confidence >= config.min_verify_confidence and overlap >= VALID_OVERLAP_THRESHOLD
 
 
-def _verdict_passes_heal_threshold(verdict: LLMVerdict, overlap: float, config: Config) -> bool:
+def _verdict_passes_heal_threshold(
+    verdict: LLMVerdict,
+    overlap: float,
+    config: Config,
+    grounding: GroundingResult | None = None,
+) -> bool:
     if verdict.degraded or not verdict.supports:
+        return False
+    if grounding is not None and not grounding.ok:
         return False
     if config.mock_mode:
         return overlap >= HEAL_OVERLAP_THRESHOLD
@@ -378,7 +400,7 @@ def run_once(
                             reason="Sidecar read error",
                         )
                         report_rows.append(
-                            f"| `{safe_rel}` | 0 | (unreadable file) | - | ERROR | {sanitize_reason_for_report(str(exc))} |"
+                            f"| `{safe_rel}` | 0 | (unreadable file) | - | ERROR | - | {sanitize_reason_for_report(str(exc))} |"
                         )
                         continue
 
@@ -403,7 +425,7 @@ def run_once(
                             reason="Hostile/injection pattern in sidecar; writes blocked",
                         )
                         report_rows.append(
-                            f"| `{safe_rel}` | 1 | (quarantined sidecar) | - | QUARANTINED | {sanitize_reason_for_report(reason_str)} |"
+                            f"| `{safe_rel}` | 1 | (quarantined sidecar) | - | QUARANTINED | - | {sanitize_reason_for_report(reason_str)} |"
                         )
                         monitor.update(
                             counts=counts,
@@ -422,7 +444,7 @@ def run_once(
                             reason="Malformed or binary sidecar skipped safely",
                         )
                         report_rows.append(
-                            f"| `{safe_rel}` | 1 | (malformed sidecar) | - | ERROR | {sanitize_reason_for_report(reason_str)} |"
+                            f"| `{safe_rel}` | 1 | (malformed sidecar) | - | ERROR | - | {sanitize_reason_for_report(reason_str)} |"
                         )
                         monitor.update(
                             counts=counts,
@@ -442,7 +464,7 @@ def run_once(
                             reason="Conflicting directives in sidecar; writes blocked",
                         )
                         report_rows.append(
-                            f"| `{safe_rel}` | 1 | (conflicting directives) | - | CONFLICT | {sanitize_reason_for_report(reason_str)} |"
+                            f"| `{safe_rel}` | 1 | (conflicting directives) | - | CONFLICT | - | {sanitize_reason_for_report(reason_str)} |"
                         )
                         continue
 
@@ -473,7 +495,7 @@ def run_once(
                             reason="Note read/encoding error",
                         )
                         report_rows.append(
-                            f"| `{safe_rel}` | 0 | (unreadable note) | - | ERROR | {sanitize_reason_for_report(str(exc))} |"
+                            f"| `{safe_rel}` | 0 | (unreadable note) | - | ERROR | - | {sanitize_reason_for_report(str(exc))} |"
                         )
                         monitor.update(
                             counts=counts,
@@ -496,7 +518,7 @@ def run_once(
                             reason="Hostile/injection pattern in note; writes blocked",
                         )
                         report_rows.append(
-                            f"| `{safe_rel}` | 1 | (quarantined note) | - | QUARANTINED | {sanitize_reason_for_report(reason_str)} |"
+                            f"| `{safe_rel}` | 1 | (quarantined note) | - | QUARANTINED | - | {sanitize_reason_for_report(reason_str)} |"
                         )
                         monitor.update(
                             counts=counts,
@@ -516,7 +538,7 @@ def run_once(
                             reason="Malformed note skipped safely",
                         )
                         report_rows.append(
-                            f"| `{safe_rel}` | 1 | (malformed note) | - | ERROR | {sanitize_reason_for_report(reason_str)} |"
+                            f"| `{safe_rel}` | 1 | (malformed note) | - | ERROR | - | {sanitize_reason_for_report(reason_str)} |"
                         )
                         monitor.update(
                             counts=counts,
@@ -537,7 +559,7 @@ def run_once(
                             reason="Conflicting directives in note; writes blocked",
                         )
                         report_rows.append(
-                            f"| `{safe_rel}` | 1 | (conflicting directives) | - | CONFLICT | {sanitize_reason_for_report(reason_str)} |"
+                            f"| `{safe_rel}` | 1 | (conflicting directives) | - | CONFLICT | - | {sanitize_reason_for_report(reason_str)} |"
                         )
                         monitor.update(
                             counts=counts,
@@ -707,7 +729,7 @@ def run_once(
                                     reason="Invalid or disallowed URL",
                                 )
                                 report_rows.append(
-                                    f"| `{safe_rel}` | {cit.line_number} | {safe_claim} | {safe_bad_url} | ERROR | {safe_err} |"
+                                    f"| `{safe_rel}` | {cit.line_number} | {safe_claim} | {safe_bad_url} | ERROR | - | {safe_err} |"
                                 )
                                 monitor.update(
                                     counts=counts,
@@ -745,6 +767,7 @@ def run_once(
                             tier_used = page.tier
                             last_verdict: LLMVerdict | None = None
                             last_resp_hash = fetch_hash
+                            evidence_grounding: GroundingResult | None = None
 
                             if page.ok:
                                 monitor.update(current_step="FIREWALL_PAGE")
@@ -775,21 +798,32 @@ def run_once(
                                     last_verdict = verdict
                                     last_resp_hash = llm_hash or fetch_hash
                                     tier_used = verdict.tier
+                                    grounding_note = ""
+                                    page_grounding: GroundingResult | None = None
+                                    if verdict.supports and not verdict.degraded:
+                                        page_grounding = verify_grounding(
+                                            claim=cit.claim,
+                                            page_text=fw_page.clean_text,
+                                            quote=verdict.quote,
+                                        )
+                                        if not page_grounding.ok:
+                                            grounding_note = f", {page_grounding.reason}"
                                     if (rel, cit.line_number, cit.url) in conflicts_map:
                                         conflict_reasons = "; ".join(
                                             c.reason for c in conflicts_map[(rel, cit.line_number, cit.url)]
                                         )
                                         status = "CONFLICT"
                                         reason = f"{conflict_reasons} (existing notes not overwritten)"
-                                    elif _verdict_passes_live_threshold(verdict, overlap, config):
+                                    elif _verdict_passes_live_threshold(verdict, overlap, config, page_grounding):
                                         status = "VALID"
+                                        evidence_grounding = page_grounding
                                         reason = (
                                             f"{verdict.reason} "
                                             f"(confidence={verdict.confidence:.2f}, overlap={overlap:.2f})"
                                         )
                                     elif verdict.degraded:
                                         monitor.update(current_step="HEAL")
-                                        status, reason, healed_url, last_resp_hash = _attempt_heal(
+                                        status, reason, healed_url, last_resp_hash, cand_grounding = _attempt_heal(
                                             cit=cit,
                                             failed_url=safe_url,
                                             initial_reason=verdict.reason,
@@ -807,15 +841,17 @@ def run_once(
                                             cassette=cassette,
                                             llm_degraded=True,
                                         )
+                                        if status == "HEALED":
+                                            evidence_grounding = cand_grounding
                                     else:
                                         low_conf_note = ""
                                         if verdict.supports and not config.mock_mode and verdict.confidence < config.min_verify_confidence:
                                             low_conf_note = f", low confidence {verdict.confidence:.2f} < {config.min_verify_confidence:.2f}"
                                         monitor.update(current_step="HEAL")
-                                        status, reason, healed_url, heal_hash = _attempt_heal(
+                                        status, reason, healed_url, heal_hash, cand_grounding = _attempt_heal(
                                             cit=cit,
                                             failed_url=safe_url,
-                                            initial_reason=f"Drifted source ({verdict.reason}, overlap={overlap:.2f}{low_conf_note})",
+                                            initial_reason=f"Drifted source ({verdict.reason}, overlap={overlap:.2f}{low_conf_note}{grounding_note})",
                                             keenable=keenable,
                                             scholarly=scholarly,
                                             policy=policy,
@@ -832,6 +868,8 @@ def run_once(
                                         )
                                         if heal_hash:
                                             last_resp_hash = heal_hash
+                                        if status == "HEALED":
+                                            evidence_grounding = cand_grounding
                                         if status == "HEALED" and healed_url and note_path not in non_rewritable_paths:
                                             policy.check_tool_call("note_heal_write", {"path": note_path, "item_key": item_key})
                                             new_text, changed = replace_citation_url(current_note_text, cit.url, healed_url)
@@ -840,7 +878,7 @@ def run_once(
                                                 note_modified = True
                             else:
                                 monitor.update(current_step="HEAL")
-                                status, reason, healed_url, heal_hash = _attempt_heal(
+                                status, reason, healed_url, heal_hash, cand_grounding = _attempt_heal(
                                     cit=cit,
                                     failed_url=safe_url,
                                     initial_reason=page.error,
@@ -860,6 +898,8 @@ def run_once(
                                 )
                                 if heal_hash:
                                     last_resp_hash = heal_hash
+                                if status == "HEALED":
+                                    evidence_grounding = cand_grounding
                                 if status == "HEALED" and healed_url and note_path not in non_rewritable_paths:
                                     policy.check_tool_call("note_heal_write", {"path": note_path, "item_key": item_key})
                                     new_text, changed = replace_citation_url(current_note_text, cit.url, healed_url)
@@ -873,11 +913,23 @@ def run_once(
                                 if last_verdict is not None
                                 else "$0.00"
                             )
+                            decision_args: dict[str, Any] = {
+                                "note": safe_rel,
+                                "line": cit.line_number,
+                                "url": safe_url,
+                            }
+                            if evidence_grounding is not None and evidence_grounding.ok:
+                                decision_args["evidence_span"] = sanitize_report_cell(
+                                    evidence_grounding.evidence_span,
+                                    max_len=160,
+                                )
+                                decision_args["evidence_start"] = evidence_grounding.evidence_start
+                                decision_args["evidence_end"] = evidence_grounding.evidence_end
                             audit.log(
                                 step="DECISION",
                                 input_text=cit.claim,
                                 tool="policy_gate",
-                                args={"note": safe_rel, "line": cit.line_number, "url": safe_url},
+                                args=decision_args,
                                 result_summary=reason,
                                 decision=status,
                                 reason=reason,
@@ -899,8 +951,9 @@ def run_once(
                             claim_preview = sanitize_report_cell(cit.claim, max_len=70)
                             reason_clean = sanitize_reason_for_report(reason, max_len=120)
                             url_clean = sanitize_url_for_report(safe_url, is_valid=True)
+                            evidence_clean = _format_evidence_cell(evidence_grounding)
                             report_rows.append(
-                                f"| `{safe_rel}` | {cit.line_number} | {claim_preview} | {url_clean} | {status} | {reason_clean} |"
+                                f"| `{safe_rel}` | {cit.line_number} | {claim_preview} | {url_clean} | {status} | {evidence_clean} | {reason_clean} |"
                             )
 
                         if note_modified and not halted_reason:
@@ -952,8 +1005,8 @@ def run_once(
                         f"CONFLICT={counts['CONFLICT']}, QUARANTINED={counts['QUARANTINED']}, ERROR={counts['ERROR']}",
                         f"- Halted: {halted_reason or 'No'}",
                         "",
-                        "| Note | Line | Claim | URL | Status | Details |",
-                        "|---|---:|---|---|---|---|",
+                        "| Note | Line | Claim | URL | Status | Evidence | Details |",
+                        "|---|---:|---|---|---|---|---|",
                         *report_rows,
                     ]
                 )
@@ -1041,10 +1094,10 @@ def _attempt_heal(
     config: Config,
     cassette: CassetteRecorder | None,
     llm_degraded: bool = False,
-) -> tuple[str, str, str | None, str]:
+) -> tuple[str, str, str | None, str, GroundingResult | None]:
     """Search replacement sources, firewall-check, verify claim text in code + LLM, archive & heal."""
     if not can_call_tool():
-        return "NEEDS_REVIEW", f"{initial_reason} (tool cap reached)", None, ""
+        return "NEEDS_REVIEW", f"{initial_reason} (tool cap reached)", None, "", None
 
     policy.check_tool_call("keenable_search", {"query": cit.claim[:120]})
     candidates = ks.run_cancellable(keenable.search_sources, cit.claim, max_results=3)
@@ -1089,8 +1142,9 @@ def _attempt_heal(
                 f"Conservative review required ({initial_reason}); candidates={tried_urls}",
                 None,
                 search_hash,
+                None,
             )
-        return "NEEDS_REVIEW", f"Conservative review required ({initial_reason})", None, search_hash
+        return "NEEDS_REVIEW", f"Conservative review required ({initial_reason})", None, search_hash, None
 
     last_hash = search_hash
     for cand_url in tried_urls:
@@ -1131,14 +1185,31 @@ def _attempt_heal(
                 f"Conservative review required ({cand_verdict.reason}); candidates={tried_urls}",
                 None,
                 last_hash,
+                None,
             )
-        if _verdict_passes_heal_threshold(cand_verdict, overlap, config):
+        cand_grounding: GroundingResult | None = None
+        if cand_verdict.supports and not cand_verdict.degraded:
+            cand_grounding = verify_grounding(
+                claim=cit.claim,
+                page_text=fw_cand.clean_text,
+                quote=cand_verdict.quote,
+            )
+        if _verdict_passes_heal_threshold(cand_verdict, overlap, config, cand_grounding):
             archive_path = _write_archive(vault_dir, policy, cand_url, cand_page.title, fw_cand.clean_text)
+            heal_args: dict[str, Any] = {
+                "old_url": failed_url,
+                "new_url": cand_url,
+                "archive": str(archive_path),
+            }
+            if cand_grounding is not None and cand_grounding.ok:
+                heal_args["evidence_span"] = sanitize_report_cell(cand_grounding.evidence_span, max_len=160)
+                heal_args["evidence_start"] = cand_grounding.evidence_start
+                heal_args["evidence_end"] = cand_grounding.evidence_end
             audit.log(
                 step="HEAL",
                 input_text=failed_url,
                 tool="archive_write",
-                args={"old_url": failed_url, "new_url": cand_url, "archive": str(archive_path)},
+                args=heal_args,
                 result_summary=f"Healed to {cand_url} (overlap={overlap:.2f})",
                 decision="HEALED",
                 reason=cand_verdict.reason,
@@ -1150,8 +1221,9 @@ def _attempt_heal(
                 f"Replaced {failed_url} -> {cand_url} (confidence={cand_verdict.confidence:.2f}, overlap={overlap:.2f})",
                 cand_url,
                 last_hash,
+                cand_grounding,
             )
 
     if tried_urls:
-        return "NEEDS_REVIEW", f"{initial_reason}; candidates={tried_urls}", None, last_hash
-    return "NEEDS_REVIEW", initial_reason, None, last_hash
+        return "NEEDS_REVIEW", f"{initial_reason}; candidates={tried_urls}", None, last_hash, None
+    return "NEEDS_REVIEW", initial_reason, None, last_hash, None

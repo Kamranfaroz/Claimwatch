@@ -231,6 +231,7 @@ class _ReplayLLMClient(LLMClient):
             attempts=int(p.get("attempts", 0) or 0),
             degraded=bool(p.get("degraded", False)),
             raw_response=str(p.get("raw_response", "")),
+            quote=str(p.get("quote", "")),
         )
         self._last_degraded = bool(verdict.degraded)
         return verdict

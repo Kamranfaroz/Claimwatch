@@ -4,6 +4,13 @@ All notable changes to Claimwatch are documented in this file.
 
 ## [Unreleased]
 
+### Added (v0.2.1 P2 - Verbatim quote grounding & honest live tests)
+- Verbatim quote verification (`src/claimwatch/safety/grounding.py`, crediting Durella) checking NFKC, curly punctuation, case/whitespace normalization, ordered ellipsis fragments (`>= 12` non-space chars), and strict source-page-only matching.
+- Numeric, version, date, unit, negation-context, and polarity-reversal agreement checks before allowing `VALID` or `HEALED` status.
+- Required `"quote"` field in Gemini verification schema and mock passage selector, plus an `Evidence` column with `[start:end]` spans in `VERIFICATION_REPORT.md` and `DECISION`/`HEAL` audit events.
+- Grounding, thinking-token costing, header-only API-key placement, and retry/skip live failover tests (`tests/test_grounding.py`, `tests/test_verifier_adversarial.py`).
+- P2 mock eval snapshot (`docs/eval_p2_mock.json`): `auto_approve_precision` rose from `0.5556` to `1.0000` and `false_heal_rate` dropped from `0.3077` to `0.0000`, with `0.0000` quote false-reject and benign over-block rates.
+
 ### Added (v0.2.1 P1 - Correctness, scanner, and eval baseline)
 - Pure-stdlib Markdown link scanner and offset-exact `replace_citation_url()` in `src/claimwatch/agent/extract.py` handling balanced parens, `<>` destinations, link titles, reference/footnote definitions, autolinks, bare URLs, UTF-8 BOM, CRLF/LF, and trailing newlines without touching inert code/comments.
 - `claimwatch eval` command (`src/claimwatch/agent/eval_runner.py`, `tests/fixtures/eval_corpus.json`) reporting `auto_approve_precision`, `false_heal_rate`, `needs_review_rate`, `quote_false_reject_rate`, and benign firewall over-blocking; recorded the pre-P2 mock baseline in `docs/eval_baseline_p1_mock.json`.

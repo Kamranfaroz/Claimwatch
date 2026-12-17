@@ -15,6 +15,7 @@ from claimwatch.llm.mock import MockLLMClient, token_overlap_score
 from claimwatch.llm.pricing import BudgetTracker, format_cost_usd
 from claimwatch.llm.router import ResilientLLMRouter
 from claimwatch.safety.firewall import inspect_content
+from claimwatch.safety.grounding import GroundingResult, verify_grounding
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,8 @@ class EvalCaseResult:
     model_used: str
     tier: str
     cost_usd: float
+    grounding_ok: bool = True
+    evidence_span: str = ""
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,7 @@ class EvalSummary:
     benign_notes_total: int
     benign_overblocked: int
     firewall_overblock_rate: float
+    grounding_failed_count: int
     total_cost_usd: float
     cost_display: str
     cases: list[EvalCaseResult]
@@ -85,6 +89,7 @@ def run_eval(
     label_counts: dict[str, int] = {}
     total_cost = 0.0
     unpriced_any = False
+    grounding_failed_count = 0
 
     try:
         for item in raw_items:
@@ -121,7 +126,15 @@ def run_eval(
                 verdict = verifier.verify_claim(claim, fw.clean_text, url=url)
                 tier = verdict.tier
 
-            approved = _verdict_passes_live_threshold(verdict, overlap, cfg)
+            grounding: GroundingResult | None = None
+            reason_out = verdict.reason
+            if verdict.supports and not verdict.degraded:
+                grounding = verify_grounding(claim=claim, page_text=fw.clean_text, quote=verdict.quote)
+                if not grounding.ok:
+                    grounding_failed_count += 1
+                    reason_out = f"{verdict.reason} ({grounding.reason})"
+
+            approved = _verdict_passes_live_threshold(verdict, overlap, cfg, grounding)
             predicted = "VALID" if approved else "NEEDS_REVIEW"
             total_cost += float(getattr(verdict, "cost_usd", 0.0) or 0.0)
             unpriced_any = unpriced_any or bool(getattr(verdict, "unpriced_model", False))
@@ -131,12 +144,14 @@ def run_eval(
                     label=label,
                     predicted_status=predicted,
                     approved=approved,
-                    reason=verdict.reason,
+                    reason=reason_out,
                     confidence=float(verdict.confidence),
                     overlap=round(overlap, 4),
                     model_used=verdict.model_used,
                     tier=tier,
                     cost_usd=float(getattr(verdict, "cost_usd", 0.0) or 0.0),
+                    grounding_ok=grounding.ok if grounding is not None else True,
+                    evidence_span=grounding.evidence_span if grounding is not None else "",
                 )
             )
     finally:
@@ -197,6 +212,7 @@ def run_eval(
         benign_notes_total=len(benign_notes),
         benign_overblocked=benign_overblocked,
         firewall_overblock_rate=round(overblock_rate, 4),
+        grounding_failed_count=grounding_failed_count,
         total_cost_usd=round(total_cost, 10),
         cost_display=format_cost_usd(total_cost, unpriced=unpriced_any),
         cases=case_results,

@@ -28,6 +28,7 @@ class LLMVerdict:
     attempts: int = 1
     degraded: bool = False
     raw_response: str = ""
+    quote: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -58,10 +59,13 @@ def validate_verdict_payload(raw_text: str, *, model_used: str, tier: str) -> LL
 
     reason = data.get("reason", "")
     summary = data.get("summary", "")
+    quote = data.get("quote", "")
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("LLM verdict must include non-empty string 'reason'")
     if not isinstance(summary, str):
         summary = ""
+    if not isinstance(quote, str):
+        quote = ""
 
     return LLMVerdict(
         supports=data["supports"],
@@ -70,6 +74,7 @@ def validate_verdict_payload(raw_text: str, *, model_used: str, tier: str) -> LL
         summary=summary.strip()[:300],
         model_used=model_used,
         tier=tier,
+        quote=quote.strip()[:500],
     )
 
 
@@ -112,6 +117,7 @@ class DiskLLMCache:
                 attempts=0,
                 degraded=False,
                 raw_response=str(data.get("raw_response", "")),
+                quote=str(data.get("quote", "")),
             )
         except Exception:
             return None

@@ -20,6 +20,9 @@ build/
 # Runtime state & caches
 workdir/
 .cache/
+traces/cassettes/
+traces/redteam-*.jsonl
+tests/regressions/evasion_*_*.json
 STOP.flag
 *.log
 

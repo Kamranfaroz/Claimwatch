@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "claimwatch"
-version = "0.1.0"
+version = "0.2.0"
 description = "Autonomous Research & Study agent that keeps a Markdown research vault trustworthy."
 readme = "README.md"
 license = { text = "MIT" }
@@ -25,3 +25,6 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "live: opt-in tests calling live Gemini API when GEMINI_API_KEY is configured",
+]

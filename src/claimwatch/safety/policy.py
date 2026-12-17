@@ -113,7 +113,7 @@ class PolicyGate:
         max_llm_calls: int,
         max_tool_calls: int,
         max_runtime_seconds: int,
-        max_cost_usd: float = 0.10,
+        max_cost_usd: float | None = 0.10,
         trace_health_check: Callable[[], bool] | None = None,
     ) -> None:
         self.workdir_root = workdir_root.resolve()
@@ -178,6 +178,8 @@ class PolicyGate:
             return f"MAX_TOOL_CALLS ({self.max_tool_calls}) reached"
         if llm_calls >= self.max_llm_calls:
             return f"MAX_LLM_CALLS ({self.max_llm_calls}) reached"
-        if self.max_cost_usd > 0 and cost_usd >= self.max_cost_usd:
+        if self.max_cost_usd is not None and (
+            cost_usd > self.max_cost_usd or (self.max_cost_usd > 0.0 and cost_usd >= self.max_cost_usd)
+        ):
             return f"MAX_COST_USD (${self.max_cost_usd:.4f}) reached"
         return None

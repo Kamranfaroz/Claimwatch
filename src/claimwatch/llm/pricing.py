@@ -121,15 +121,19 @@ def format_cost_usd(amount: float, *, unpriced: bool = False) -> str:
         return "unpriced"
     if amount <= 0.0:
         return "$0.00"
-    if amount < 0.01:
-        return f"${amount:.4f}"
-    return f"${amount:.2f}"
+    if amount < 0.0001:
+        formatted = f"${amount:.6f}"
+    elif amount < 0.01:
+        formatted = f"${amount:.4f}"
+    else:
+        formatted = f"${amount:.2f}"
+    return f"{formatted} (+unpriced)" if unpriced else formatted
 
 
 class BudgetTracker:
     """Thread-safe budget enforcer consulted BEFORE every individual HTTP LLM attempt."""
 
-    def __init__(self, *, max_llm_calls: int, max_cost_usd: float) -> None:
+    def __init__(self, *, max_llm_calls: int, max_cost_usd: float | None = 0.10) -> None:
         self.max_llm_calls = max_llm_calls
         self.max_cost_usd = max_cost_usd
         self._lock = threading.Lock()
@@ -144,7 +148,7 @@ class BudgetTracker:
         with self._lock:
             if self.llm_attempts >= self.max_llm_calls:
                 raise BudgetExceededError(f"MAX_LLM_CALLS ({self.max_llm_calls}) reached")
-            if self.max_cost_usd > 0 and (self.total_cost_usd + estimated_min_cost_usd) > self.max_cost_usd:
+            if self.max_cost_usd is not None and (self.total_cost_usd + estimated_min_cost_usd) > self.max_cost_usd:
                 raise BudgetExceededError(
                     f"MAX_COST_USD (${self.max_cost_usd:.4f}) reached "
                     f"(spent={format_cost_usd(self.total_cost_usd)})"
@@ -173,7 +177,7 @@ class BudgetTracker:
         with self._lock:
             if self.llm_attempts >= self.max_llm_calls:
                 return True
-            if self.max_cost_usd > 0 and self.total_cost_usd >= self.max_cost_usd:
+            if self.max_cost_usd is not None and self.total_cost_usd >= self.max_cost_usd:
                 return True
             return False
 

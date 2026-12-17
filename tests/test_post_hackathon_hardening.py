@@ -385,11 +385,32 @@ def test_cassette_snapshot_and_offline_reexecute(tmp_path: Path, capsys) -> None
 
     player = CassettePlayer.from_trace(res.trace_path)
     assert player.has_vault_snapshot is True
+    assert player.run_metadata["mock_mode"] is True
+    assert "max_cost_usd" in player.run_metadata
 
     rc = cli_main(["replay", str(res.trace_path), "--reexecute"])
     captured = capsys.readouterr().out
     assert rc == 0
     assert "MATCH" in captured
+
+
+def test_p1_replay_llm_tracks_degraded_state(tmp_path: Path) -> None:
+    from claimwatch.llm.base import compute_prompt_hash
+    from claimwatch.safety.cassette import CassettePlayer, CassetteRecorder
+
+    rec = CassetteRecorder(tmp_path, run_id="rdeg")
+    key = compute_prompt_hash("https://example.invalid\nclaim", "page text")
+    rec.record(
+        "llm_verify",
+        key,
+        {"supports": False, "confidence": 0.0, "reason": "down", "degraded": True},
+    )
+    player = CassettePlayer(rec.cassette_path)
+    replay_llm = player.llm()
+    assert replay_llm.is_degraded_or_exhausted is False
+    verdict = replay_llm.verify_claim("claim", "page text", url="https://example.invalid")
+    assert verdict.degraded is True
+    assert replay_llm.is_degraded_or_exhausted is True
 
 
 def test_trap_pack_runs_full_loop_and_report_never_echoes_payloads() -> None:
@@ -400,3 +421,144 @@ def test_trap_pack_runs_full_loop_and_report_never_echoes_payloads() -> None:
     assert payload["report_echo_all_clean"] is True
     assert all(row["full_loop_verified"] is True for row in payload["results"])
     assert all(row["report_echo_clean"] is True for row in payload["results"])
+
+
+def test_p1_submillicent_audit_cost_and_strict_zero_budget(tmp_path: Path) -> None:
+    from claimwatch.llm.pricing import BudgetExceededError, BudgetTracker, format_cost_usd
+    from claimwatch.safety.audit import AuditLogger, format_trace_timeline
+    from claimwatch.safety.policy import PolicyGate
+
+    assert format_cost_usd(0.000012) == "$0.000012"
+    assert format_cost_usd(0.001, unpriced=True) == "$0.0010 (+unpriced)"
+
+    traces_dir = tmp_path / "traces"
+    audit = AuditLogger(traces_dir, mock_mode=False, run_id="p1cost")
+    audit.log(step="DECISION", decision="VALID", cost_usd="$0.000012", cost_usd_exact=0.0000124)
+    audit.log(step="DECISION", decision="VALID", cost_usd="$0.000012", cost_usd_exact=0.0000124)
+    timeline = format_trace_timeline(audit.trace_path)
+    assert "$0.000025" in timeline
+
+    zero_budget = BudgetTracker(max_llm_calls=5, max_cost_usd=0.0)
+    assert zero_budget.is_exhausted is True
+    try:
+        zero_budget.reserve_llm_attempt(estimated_min_cost_usd=0.000001)
+        raise AssertionError("Expected BudgetExceededError for max_cost_usd=0.0")
+    except BudgetExceededError:
+        pass
+
+    gate = PolicyGate(
+        workdir_root=tmp_path / "workdir",
+        traces_dir=traces_dir,
+        max_llm_calls=5,
+        max_tool_calls=10,
+        max_runtime_seconds=60,
+        max_cost_usd=0.0,
+    )
+    assert gate.check_caps(llm_calls=0, tool_calls=0, elapsed_seconds=1.0, cost_usd=0.0) is None
+    assert gate.check_caps(llm_calls=0, tool_calls=0, elapsed_seconds=1.0, cost_usd=0.0001) is not None
+
+
+def test_p1_invalid_json_preserves_paid_token_usage_without_double_count() -> None:
+    import httpx
+
+    from claimwatch.llm.openai_compat import OpenAICompatLLMClient
+    from claimwatch.llm.pricing import BudgetTracker
+    from claimwatch.llm.router import ResilientLLMRouter
+
+    # Two HTTP 200 responses: first invalid JSON (paid!), second valid JSON (paid!)
+    call_idx = [0]
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        call_idx[0] += 1
+        if call_idx[0] == 1:
+            body = {
+                "choices": [{"message": {"content": "not json"}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+            }
+        else:
+            body = {
+                "choices": [{"message": {"content": '{"supports": true, "confidence": 0.9, "reason": "ok", "summary": "ok"}'}}],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 30},
+            }
+        return httpx.Response(200, json=body)
+
+    client = OpenAICompatLLMClient(
+        "https://api.openai.com/v1",
+        "test-key",
+        "gpt-4o-mini",
+        http_client=httpx.Client(transport=httpx.MockTransport(_handler)),
+    )
+    budget = BudgetTracker(max_llm_calls=5, max_cost_usd=0.10)
+    router = ResilientLLMRouter(
+        primary=client,
+        fallback=None,
+        budget=budget,
+        input_cost_per_1m_usd=0.15,
+        output_cost_per_1m_usd=0.60,
+    )
+    verdict = router.verify_claim("PEP 517", "PEP 517 uses pyproject.toml", url="https://peps.python.org/pep-0517/")
+    assert verdict.supports is True
+    snap = budget.snapshot()
+    # 100 + 120 = 220 prompt tokens, 20 + 30 = 50 output tokens — counted once, not twice
+    assert snap["prompt_tokens"] == 220
+    assert snap["output_tokens"] == 50
+
+    # When both retries return invalid JSON, paid tokens are still recorded on budget
+    def _all_bad(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "bad"}}], "usage": {"prompt_tokens": 50, "completion_tokens": 10}},
+        )
+
+    bad_client = OpenAICompatLLMClient(
+        "https://api.openai.com/v1",
+        "test-key",
+        "gpt-4o-mini",
+        http_client=httpx.Client(transport=httpx.MockTransport(_all_bad)),
+    )
+    bad_budget = BudgetTracker(max_llm_calls=5, max_cost_usd=0.10)
+    bad_router = ResilientLLMRouter(
+        primary=bad_client,
+        fallback=None,
+        budget=bad_budget,
+        input_cost_per_1m_usd=0.15,
+        output_cost_per_1m_usd=0.60,
+    )
+    degraded = bad_router.verify_claim("PEP 517", "PEP 517 uses pyproject.toml")
+    assert degraded.degraded is True
+    assert bad_budget.snapshot()["prompt_tokens"] == 100
+    assert bad_budget.snapshot()["output_tokens"] == 20
+
+
+def test_p1_sanitize_note_label_hardening() -> None:
+    from claimwatch.safety.sanitize import sanitize_note_label
+
+    assert sanitize_note_label("notes/study.md") == "notes/study.md"
+    for bad in [
+        "CON.md",
+        "folder/NUL.txt",
+        "LPT1.md",
+        "trailing-dot.md.",
+        "trailing-space .md",
+        "<script>.md",
+        "bidi-\u202eevil.md",
+        "a" * 125 + ".md",
+    ]:
+        sanitized = sanitize_note_label(bad)
+        assert sanitized.startswith("suspicious-name-")
+
+
+def test_p1_eval_cli_and_benign_zero_overblock(tmp_path: Path, capsys) -> None:
+    out_file = tmp_path / "eval_p1.json"
+    rc = cli_main(["eval", "--mock", "--out", str(out_file)])
+    assert rc == 0
+    captured = capsys.readouterr().out
+    assert "ClaimWatch Eval [MOCK]" in captured
+    assert out_file.is_file()
+    report = json.loads(out_file.read_text(encoding="utf-8"))
+    assert report["total_cases"] >= 18
+    assert report["firewall_overblock_rate"] == 0.0
+    assert "auto_approve_precision" in report
+    assert "false_heal_rate" in report
+    assert "needs_review_rate" in report
+    assert "quote_false_reject_rate" in report

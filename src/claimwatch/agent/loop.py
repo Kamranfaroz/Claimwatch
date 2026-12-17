@@ -323,6 +323,17 @@ def run_once(
                 all_scanned_files = [*md_files, *sidecar_files]
                 if cassette is not None:
                     cassette.record_vault_snapshot(workspace.vault_dir, all_scanned_files)
+                    cassette.record_run_metadata(
+                        {
+                            "mock_mode": config.mock_mode,
+                            "include_sidecars": include_sidecars,
+                            "max_llm_calls": config.max_llm_calls,
+                            "max_tool_calls": config.max_tool_calls,
+                            "max_runtime_seconds": config.max_runtime_seconds,
+                            "max_cost_usd": config.max_cost_usd,
+                            "min_verify_confidence": config.min_verify_confidence,
+                        }
+                    )
 
                 audit.log(
                     step="SCAN",
@@ -872,6 +883,7 @@ def run_once(
                                 reason=reason,
                                 provider_tier=tier_used,
                                 cost_usd=ev_cost,
+                                cost_usd_exact=last_verdict.cost_usd if last_verdict is not None else 0.0,
                                 prompt_tokens=last_verdict.prompt_tokens if last_verdict else 0,
                                 output_tokens=(
                                     (last_verdict.output_tokens + last_verdict.thoughts_tokens)
@@ -893,7 +905,8 @@ def run_once(
 
                         if note_modified and not halted_reason:
                             policy.check_tool_call("note_heal_write", {"path": note_path})
-                            note_path.write_text(current_note_text, encoding="utf-8")
+                            with note_path.open("w", encoding="utf-8", newline="") as fh:
+                                fh.write(current_note_text)
 
                         if halted_reason:
                             break

@@ -151,6 +151,7 @@ class GeminiLLMClient(LLMClient):
         *,
         url: str = "",
         on_attempt: Callable[[int], None] | None = None,
+        on_usage: Callable[[TokenUsage], None] | None = None,
     ) -> LLMVerdict:
         prompt = _build_prompt(claim, page_markdown, url)
         total_usage = TokenUsage()
@@ -166,6 +167,8 @@ class GeminiLLMClient(LLMClient):
             )
             raw, usage = self._call_once(call_prompt, on_attempt=on_attempt)
             total_usage = total_usage.add(usage)
+            if on_usage is not None:
+                on_usage(usage)
             last_raw = raw
             try:
                 verdict = validate_verdict_payload(raw, model_used=self.model_name, tier="gemini")

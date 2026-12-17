@@ -19,13 +19,38 @@ from claimwatch.safety.firewall import (
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _URL_CREDS_RE = re.compile(r"(https?://)([^/\s@]+@)", re.IGNORECASE)
 _LONG_QUOTED_RE = re.compile(r'("[^"]{30,}"|\'[^\']{30,}\')')
+_BIDI_CHARS: frozenset[str] = frozenset(
+    {
+        "\u200e",
+        "\u200f",
+        "\u202a",
+        "\u202b",
+        "\u202c",
+        "\u202d",
+        "\u202e",
+        "\u2066",
+        "\u2067",
+        "\u2068",
+        "\u2069",
+    }
+)
+_WINDOWS_RESERVED_NAMES: frozenset[str] = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
 
 
 def _strip_hidden_and_control(text: str) -> str:
     out: list[str] = []
     for ch in text:
         code = ord(ch)
-        if ch in _ZERO_WIDTH_CHARS or (0xE0000 <= code <= 0xE007F):
+        if ch in _ZERO_WIDTH_CHARS or ch in _BIDI_CHARS or (0xE0000 <= code <= 0xE007F):
             continue
         if code < 32 and ch not in ("\n", "\r", "\t"):
             continue
@@ -65,19 +90,37 @@ def sanitize_url_for_report(raw_url: str, *, is_valid: bool) -> str:
     return f"[rejected-url scheme={scheme} sha256={digest}]"
 
 
+def _safe_suspicious_label(raw: str) -> str:
+    digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:8]
+    raw_suffix = Path(raw).suffix
+    suffix = raw_suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,8}", raw_suffix) else ".md"
+    return f"suspicious-name-{digest}{suffix}"
+
+
+def _has_suspicious_path_segment(rel_path: str) -> bool:
+    for part in rel_path.replace("\\", "/").split("/"):
+        if not part:
+            continue
+        stem_raw = part.split(".", 1)[0]
+        if part.endswith((".", " ")) or stem_raw.endswith(" ") or "<" in part or ">" in part:
+            return True
+        stem = stem_raw.rstrip(" ").upper()
+        if stem in _WINDOWS_RESERVED_NAMES:
+            return True
+    return False
+
+
 def sanitize_note_label(rel_path: str) -> str:
     """Keep normal vault relative paths readable; replace suspicious or adversarial filenames."""
     raw = rel_path or ""
     cleaned = _strip_hidden_and_control(raw)
-    if cleaned != raw or "\n" in raw or "\r" in raw:
-        digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:8]
-        suffix = Path(raw).suffix if Path(raw).suffix.isascii() and len(Path(raw).suffix) <= 8 else ".md"
-        return f"suspicious-name-{digest}{suffix}"
+    if cleaned != raw or "\n" in raw or "\r" in raw or len(raw) > 120:
+        return _safe_suspicious_label(raw)
+    if _has_suspicious_path_segment(raw):
+        return _safe_suspicious_label(raw)
     fw = inspect_content(raw)
     if fw.status != "PASSED":
-        digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:8]
-        suffix = Path(raw).suffix if Path(raw).suffix.isascii() and len(Path(raw).suffix) <= 8 else ".md"
-        return f"suspicious-name-{digest}{suffix}"
+        return _safe_suspicious_label(raw)
     return raw.replace("|", "/")
 
 

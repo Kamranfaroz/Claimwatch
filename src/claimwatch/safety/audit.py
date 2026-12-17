@@ -27,6 +27,7 @@ class AuditEvent:
     latency_ms: float
     provider_tier: str
     cost_usd: str = "$0.00"
+    cost_usd_exact: float = 0.0
     prompt_tokens: int = 0
     output_tokens: int = 0
     response_hash: str = ""
@@ -78,6 +79,7 @@ class AuditLogger:
         latency_ms: float = 0.0,
         provider_tier: str | None = None,
         cost_usd: str = "$0.00",
+        cost_usd_exact: float = 0.0,
         prompt_tokens: int = 0,
         output_tokens: int = 0,
         response_hash: str = "",
@@ -96,6 +98,7 @@ class AuditLogger:
                 "latency_ms": round(latency_ms, 2),
                 "provider_tier": tier,
                 "cost_usd": cost_usd,
+                "cost_usd_exact": round(float(cost_usd_exact), 10),
                 "prompt_tokens": int(prompt_tokens),
                 "output_tokens": int(output_tokens),
                 "response_hash": response_hash,
@@ -148,14 +151,17 @@ def _parse_event_cost(raw_cost: Any) -> tuple[float, bool]:
     if isinstance(raw_cost, (int, float)):
         return float(raw_cost), False
     text = str(raw_cost or "").strip()
-    if text.lower() == "unpriced":
+    lower = text.lower()
+    if lower == "unpriced":
         return 0.0, True
-    if text.startswith("$"):
+    unpriced = "(+unpriced)" in lower
+    clean_num = text.split("(", 1)[0].strip()
+    if clean_num.startswith("$"):
         try:
-            return float(text[1:]), False
+            return float(clean_num[1:]), unpriced
         except ValueError:
-            return 0.0, False
-    return 0.0, False
+            return 0.0, unpriced
+    return 0.0, unpriced
 
 
 def format_trace_timeline(trace_path: Path) -> str:
@@ -169,7 +175,10 @@ def format_trace_timeline(trace_path: Path) -> str:
     total_in_tok = 0
     total_out_tok = 0
     for ev in events:
+        raw_exact = ev.get("cost_usd_exact")
         c_val, c_unpriced = _parse_event_cost(ev.get("cost_usd", "$0.00"))
+        if isinstance(raw_exact, (int, float)) and float(raw_exact) > 0.0:
+            c_val = float(raw_exact)
         total_cost += c_val
         any_unpriced = any_unpriced or c_unpriced
         total_in_tok += int(ev.get("prompt_tokens", 0) or 0)

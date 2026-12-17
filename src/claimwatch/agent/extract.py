@@ -1,4 +1,4 @@
-"""Markdown citation extraction and in-place link healing helpers."""
+"""Markdown citation extraction and in-place link healing helpers (pure stdlib scanner)."""
 
 from __future__ import annotations
 
@@ -10,17 +10,11 @@ from pathlib import Path
 from claimwatch.safety.firewall import _matches_conflict, _matches_override
 from claimwatch.safety.markdown_blocks import blank_spans, parse_markdown_blocks
 
-_INLINE_LINK_RE = re.compile(r'(?<!!)\[([^\]]+)\]\(([^)\s]+)(?:\s+(?:"[^"]*"|\'[^\']*\'))?\)')
+_URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]{1,}:")
 _INLINE_URL_RE = re.compile(r"(?:https?|ftp|file|javascript)://|javascript:", re.IGNORECASE)
-_REF_DEF_RE = re.compile(
-    r'^\s*\[([^\]]+)\]:\s*(\S+)(?:\s+(?:"[^"]*"|\'[^\']*\'|\([^)]*\)))?\s*$',
-    re.MULTILINE,
-)
 SIDECAR_EXTENSIONS: frozenset[str] = frozenset({".txt", ".eml", ".html", ".json", ".csv"})
-_REF_USE_RE = re.compile(r"\[([^\]]+)\]\[([^\]]+)\]")
-_FOOTNOTE_USE_RE = re.compile(r"\[\^([^\]]+)\]")
-_ANGLE_URL_RE = re.compile(r"<((?:https?|ftp|file|javascript)://[^>]+|javascript:[^>]+)>", re.IGNORECASE)
-_BARE_URL_RE = re.compile(r"(?<![(\[<\"'=])(https?://[^\s<>)\]]+)")
+_REF_USE_RE = re.compile(r"(?<!!)\[([^\[\]\n]+)\]\[([^\[\]\n]*)\]")
+_FOOTNOTE_USE_RE = re.compile(r"\[\^([^\[\]\n]+)\]")
 
 
 @dataclass(frozen=True)
@@ -34,6 +28,18 @@ class ExtractedCitation:
     raw_match: str
 
 
+@dataclass(frozen=True)
+class _ScannedSpan:
+    kind: str  # inline | ref_def | autolink | bare
+    line_number: int
+    url: str
+    url_start: int
+    url_end: int
+    outer_start: int
+    outer_end: int
+    label: str = ""
+
+
 def _strip_comments_and_code(text: str) -> str:
     """Use the shared Markdown block parser to blank inert blocks and inline-code URLs/examples."""
     parsed = parse_markdown_blocks(text, include_html_comments=True)
@@ -45,51 +51,469 @@ def _strip_comments_and_code(text: str) -> str:
     return blank_spans(text, to_blank)
 
 
+def _line_number_at(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+def _is_escaped(text: str, idx: int) -> bool:
+    backslashes = 0
+    pos = idx - 1
+    while pos >= 0 and text[pos] == "\\":
+        backslashes += 1
+        pos -= 1
+    return (backslashes % 2) == 1
+
+
+def _skip_hws(text: str, pos: int) -> int:
+    n = len(text)
+    while pos < n and text[pos] in (" ", "\t"):
+        pos += 1
+    return pos
+
+
+def _skip_opt_single_eol_and_hws(text: str, pos: int) -> int:
+    pos = _skip_hws(text, pos)
+    n = len(text)
+    if pos < n and text[pos] == "\r":
+        pos += 1
+    if pos < n and text[pos] == "\n":
+        pos += 1
+        pos = _skip_hws(text, pos)
+    return pos
+
+
+def _parse_destination(text: str, pos: int, *, stop_on_close_paren: bool) -> tuple[str, int, int, int] | None:
+    """Parse a CommonMark link destination (<dest> or bare dest with balanced parens)."""
+    n = len(text)
+    if pos >= n:
+        return None
+    if text[pos] == "<":
+        url_start = pos + 1
+        i = url_start
+        while i < n:
+            ch = text[i]
+            if ch in ("\n", "\r", "<"):
+                return None
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == ">":
+                dest = text[url_start:i].replace(r"\>", ">").replace(r"\<", "<").strip()
+                if not dest:
+                    return None
+                return dest, url_start, i, i + 1
+            i += 1
+        return None
+
+    url_start = pos
+    i = pos
+    paren_depth = 0
+    while i < n:
+        ch = text[i]
+        if ch in (" ", "\t", "\n", "\r"):
+            break
+        if ord(ch) < 32 or ord(ch) == 127:
+            break
+        if ch == "\\":
+            if i + 1 < n and text[i + 1] not in ("\n", "\r"):
+                i += 2
+                continue
+            break
+        if ch == "(":
+            paren_depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            if paren_depth > 0:
+                paren_depth -= 1
+                i += 1
+                continue
+            if stop_on_close_paren:
+                break
+            return None
+        i += 1
+
+    if paren_depth != 0 or i == url_start:
+        return None
+    raw_dest = text[url_start:i]
+    dest = re.sub(r"\\([()\\])", r"\1", raw_dest).strip()
+    if not dest:
+        return None
+    return dest, url_start, i, i
+
+
+def _parse_title(text: str, pos: int) -> int | None:
+    """Parse a quoted/parenthesized CommonMark link title; return end offset or None."""
+    n = len(text)
+    if pos >= n or text[pos] not in ('"', "'", "("):
+        return None
+    opener = text[pos]
+    closer = ")" if opener == "(" else opener
+    i = pos + 1
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if opener == "(" and ch == "(":
+            return None
+        if ch == "\n":
+            # Reject blank lines inside a title
+            j = i + 1
+            if j < n and text[j] == "\r":
+                j += 1
+            while j < n and text[j] in (" ", "\t"):
+                j += 1
+            if j < n and text[j] == "\n":
+                return None
+        if ch == closer:
+            return i + 1
+        i += 1
+    return None
+
+
+def _overlaps(start: int, end: int, ranges: list[tuple[int, int]]) -> bool:
+    for r_start, r_end in ranges:
+        if start < r_end and end > r_start:
+            return True
+    return False
+
+
+def _scan_ref_defs(cleaned: str) -> list[_ScannedSpan]:
+    """Scan CommonMark link reference and footnote definitions."""
+    spans: list[_ScannedSpan] = []
+    n = len(cleaned)
+    pos = 0
+    while pos < n:
+        line_start = pos
+        line_end = cleaned.find("\n", pos)
+        next_pos = line_end + 1 if line_end != -1 else n
+
+        i = line_start
+        indent = 0
+        while i < n and indent < 3 and cleaned[i] == " ":
+            indent += 1
+            i += 1
+        if i >= n or cleaned[i] != "[":
+            pos = next_pos
+            continue
+
+        # Read label inside [...]
+        lbl_start = i + 1
+        j = lbl_start
+        found_close = False
+        while j < n and (j - lbl_start) <= 999:
+            ch = cleaned[j]
+            if ch == "\\" and j + 1 < n:
+                j += 2
+                continue
+            if ch == "[":
+                break
+            if ch == "]":
+                found_close = True
+                break
+            if ch == "\n":
+                k = j + 1
+                while k < n and cleaned[k] in (" ", "\t", "\r"):
+                    k += 1
+                if k >= n or cleaned[k] == "\n":
+                    break
+            j += 1
+
+        if not found_close:
+            pos = next_pos
+            continue
+        label = cleaned[lbl_start:j].strip()
+        if not label or j + 1 >= n or cleaned[j + 1] != ":":
+            pos = next_pos
+            continue
+
+        dest_pos = _skip_opt_single_eol_and_hws(cleaned, j + 2)
+        parsed_dest = _parse_destination(cleaned, dest_pos, stop_on_close_paren=False)
+        if parsed_dest is None:
+            pos = next_pos
+            continue
+        dest, url_start, url_end, after_dest = parsed_dest
+        if not _URI_SCHEME_RE.match(dest):
+            pos = next_pos
+            continue
+
+        # Optional title on same line or next line after whitespace
+        outer_end = after_dest
+        ws_after = _skip_hws(cleaned, after_dest)
+        has_eol_before_title = False
+        t_pos = ws_after
+        if t_pos < n and cleaned[t_pos] in ("\r", "\n"):
+            has_eol_before_title = True
+            t_pos = _skip_opt_single_eol_and_hws(cleaned, t_pos)
+
+        title_end: int | None = None
+        if t_pos > after_dest and t_pos < n and cleaned[t_pos] in ('"', "'", "("):
+            cand = _parse_title(cleaned, t_pos)
+            if cand is not None:
+                after_title = _skip_hws(cleaned, cand)
+                if after_title >= n or cleaned[after_title] in ("\r", "\n"):
+                    title_end = cand
+        if title_end is not None:
+            outer_end = title_end
+        elif not has_eol_before_title:
+            after_same = _skip_hws(cleaned, after_dest)
+            if after_same < n and cleaned[after_same] not in ("\r", "\n"):
+                pos = next_pos
+                continue
+
+        spans.append(
+            _ScannedSpan(
+                kind="ref_def",
+                line_number=_line_number_at(cleaned, line_start),
+                url=dest,
+                url_start=url_start,
+                url_end=url_end,
+                outer_start=i,
+                outer_end=outer_end,
+                label=label,
+            )
+        )
+        # Advance past consumed lines (important for multiline ref defs)
+        nl_after = cleaned.find("\n", outer_end)
+        pos = nl_after + 1 if nl_after != -1 else n
+    return spans
+
+
+def _scan_inline_links(cleaned: str, blocked: list[tuple[int, int]]) -> list[_ScannedSpan]:
+    """Scan CommonMark inline links [text](dest [title]) with balanced parens and <> destinations."""
+    spans: list[_ScannedSpan] = []
+    n = len(cleaned)
+    i = 0
+    while i < n:
+        if _overlaps(i, i + 1, blocked):
+            i += 1
+            continue
+        if cleaned[i] != "[" or _is_escaped(cleaned, i):
+            i += 1
+            continue
+        # Skip images: ![alt](url) when '!' is not escaped
+        if i > 0 and cleaned[i - 1] == "!" and not _is_escaped(cleaned, i - 1):
+            i += 1
+            continue
+
+        # Find matching ']' handling nested brackets and avoiding blank lines
+        label_start = i + 1
+        j = label_start
+        bracket_depth = 1
+        while j < n and bracket_depth > 0:
+            ch = cleaned[j]
+            if ch == "\\" and j + 1 < n:
+                j += 2
+                continue
+            if ch == "\n":
+                k = j + 1
+                if k < n and cleaned[k] == "\r":
+                    k += 1
+                while k < n and cleaned[k] in (" ", "\t"):
+                    k += 1
+                if k < n and cleaned[k] == "\n":
+                    break
+            if ch == "[":
+                bracket_depth += 1
+            elif ch == "]":
+                bracket_depth -= 1
+                if bracket_depth == 0:
+                    break
+            j += 1
+
+        if bracket_depth != 0 or j + 1 >= n or cleaned[j + 1] != "(":
+            i += 1
+            continue
+
+        anchor = cleaned[label_start:j].strip()
+        dest_start = _skip_opt_single_eol_and_hws(cleaned, j + 2)
+        parsed_dest = _parse_destination(cleaned, dest_start, stop_on_close_paren=True)
+        if parsed_dest is None:
+            i += 1
+            continue
+        dest, url_start, url_end, after_dest = parsed_dest
+        if not _URI_SCHEME_RE.match(dest):
+            i += 1
+            continue
+
+        after_ws = _skip_opt_single_eol_and_hws(cleaned, after_dest)
+        close_pos = after_ws
+        if after_ws > after_dest and after_ws < n and cleaned[after_ws] in ('"', "'", "("):
+            title_end = _parse_title(cleaned, after_ws)
+            if title_end is None:
+                i += 1
+                continue
+            close_pos = _skip_opt_single_eol_and_hws(cleaned, title_end)
+
+        if close_pos >= n or cleaned[close_pos] != ")":
+            i += 1
+            continue
+
+        outer_end = close_pos + 1
+        spans.append(
+            _ScannedSpan(
+                kind="inline",
+                line_number=_line_number_at(cleaned, i),
+                url=dest,
+                url_start=url_start,
+                url_end=url_end,
+                outer_start=i,
+                outer_end=outer_end,
+                label=anchor,
+            )
+        )
+        blocked.append((i, outer_end))
+        i = outer_end
+    return spans
+
+
+def _scan_autolinks(cleaned: str, blocked: list[tuple[int, int]]) -> list[_ScannedSpan]:
+    spans: list[_ScannedSpan] = []
+    n = len(cleaned)
+    i = 0
+    while i < n:
+        if _overlaps(i, i + 1, blocked):
+            i += 1
+            continue
+        if cleaned[i] != "<" or _is_escaped(cleaned, i):
+            i += 1
+            continue
+        close = cleaned.find(">", i + 1)
+        if close == -1:
+            i += 1
+            continue
+        inner = cleaned[i + 1 : close]
+        if any(c in inner for c in (" ", "\t", "\n", "\r", "<")) or not _INLINE_URL_RE.match(inner):
+            i += 1
+            continue
+        url_str = inner.strip()
+        outer_end = close + 1
+        spans.append(
+            _ScannedSpan(
+                kind="autolink",
+                line_number=_line_number_at(cleaned, i),
+                url=url_str,
+                url_start=i + 1,
+                url_end=close,
+                outer_start=i,
+                outer_end=outer_end,
+            )
+        )
+        blocked.append((i, outer_end))
+        i = outer_end
+    return spans
+
+
+_BARE_START_RE = re.compile(r"(?<![(\[<\"'=A-Za-z0-9])https?://", re.IGNORECASE)
+
+
+def _scan_bare_urls(cleaned: str, blocked: list[tuple[int, int]]) -> list[_ScannedSpan]:
+    spans: list[_ScannedSpan] = []
+    n = len(cleaned)
+    for m in _BARE_START_RE.finditer(cleaned):
+        start = m.start()
+        if _overlaps(start, m.end(), blocked):
+            continue
+        i = m.end()
+        paren_depth = 0
+        while i < n:
+            ch = cleaned[i]
+            if ch in (" ", "\t", "\n", "\r", "<", ">", "[", "]"):
+                break
+            if ch == "(":
+                paren_depth += 1
+                i += 1
+                continue
+            if ch == ")":
+                if paren_depth > 0:
+                    paren_depth -= 1
+                    i += 1
+                    continue
+                break
+            i += 1
+        while i > m.end() and cleaned[i - 1] in ".,;:!?":
+            i -= 1
+        url_str = cleaned[start:i]
+        if url_str:
+            spans.append(
+                _ScannedSpan(
+                    kind="bare",
+                    line_number=_line_number_at(cleaned, start),
+                    url=url_str,
+                    url_start=start,
+                    url_end=i,
+                    outer_start=start,
+                    outer_end=i,
+                )
+            )
+            blocked.append((start, i))
+    return spans
+
+
+def _scan_all_links(cleaned: str) -> tuple[list[_ScannedSpan], list[_ScannedSpan], list[_ScannedSpan], list[_ScannedSpan]]:
+    """Scan cleaned Markdown text returning (ref_defs, inline_links, autolinks, bare_urls)."""
+    ref_defs = _scan_ref_defs(cleaned)
+    blocked: list[tuple[int, int]] = [(sp.outer_start, sp.outer_end) for sp in ref_defs]
+    inline_links = _scan_inline_links(cleaned, blocked)
+    autolinks = _scan_autolinks(cleaned, blocked)
+    bare_urls = _scan_bare_urls(cleaned, blocked)
+    return ref_defs, inline_links, autolinks, bare_urls
+
+
 def _clean_claim_sentence(line: str) -> str:
     """Turn a Markdown line into a readable claim string without link or title-attribute syntax."""
-    text = re.sub(
-        r'^\s*\[([^\]]+)\]:\s*\S+(?:\s+(?:"[^"]*"|\'[^\']*\'|\([^)]*\)))?\s*$',
-        r"\1",
-        line,
-    )
-    text = _INLINE_LINK_RE.sub(r"\1", text)
-    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
-    text = re.sub(r"\[([^\]]+)\]\[[^\]]+\]", r"\1", text)
-    text = re.sub(r"\[\^[^\]]+\]", "", text)
-    text = re.sub(r"<https?://[^>]+>", "", text)
-    text = re.sub(r"https?://\S+", "", text)
+    ref_defs, inline_links, autolinks, bare_urls = _scan_all_links(line)
+    # Remove/replace inline links and ref defs by span offset from right to left
+    replacements: list[tuple[int, int, str]] = []
+    for sp in ref_defs:
+        replacements.append((sp.outer_start, sp.outer_end, sp.label))
+    for sp in inline_links:
+        replacements.append((sp.outer_start, sp.outer_end, sp.label))
+    for sp in autolinks:
+        replacements.append((sp.outer_start, sp.outer_end, ""))
+    for sp in bare_urls:
+        replacements.append((sp.outer_start, sp.outer_end, ""))
+
+    text = line
+    for start, end, repl in sorted(replacements, key=lambda item: item[0], reverse=True):
+        text = text[:start] + repl + text[end:]
+
+    text = _REF_USE_RE.sub(r"\1", text)
+    text = _FOOTNOTE_USE_RE.sub("", text)
     text = re.sub(r"^[\s>#*-]+", "", text)
     text = re.sub(r"\s+", " ", text).strip()
     return text
 
 
-def _line_number_at(text: str, offset: int) -> int:
-    return text.count("\n", 0, offset) + 1
-
-
 def extract_citations(markdown_text: str, note_rel_path: str) -> list[ExtractedCitation]:
     """Extract (claim, url) pairs from inline links, reference/footnote links, and bare URLs."""
     cleaned = _strip_comments_and_code(markdown_text)
-    lines = cleaned.splitlines()
+    lines = [ln.rstrip("\r") for ln in cleaned.split("\n")]
+    ref_defs_spans, inline_spans, autolink_spans, bare_spans = _scan_all_links(cleaned)
+
     results: list[ExtractedCitation] = []
     seen_spans: set[tuple[int, str]] = set()
 
-    # 1. Collect reference / footnote definitions
+    # 1. Index reference / footnote definitions
     ref_defs: dict[str, tuple[str, int]] = {}
-    for match in _REF_DEF_RE.finditer(cleaned):
-        label = match.group(1).strip()
-        url = match.group(2).strip().rstrip(".,;:")
-        line_no = _line_number_at(cleaned, match.start())
-        ref_defs[label.lower()] = (url, line_no)
-        if label.startswith("^"):
-            ref_defs[label[1:].lower()] = (url, line_no)
+    ref_def_lines: set[int] = set()
+    for sp in ref_defs_spans:
+        lbl = sp.label.lower()
+        ref_defs[lbl] = (sp.url, sp.line_number)
+        if lbl.startswith("^"):
+            ref_defs[lbl[1:]] = (sp.url, sp.line_number)
+        ref_def_lines.add(sp.line_number)
 
     # Map reference uses back to their claiming line
     used_refs: set[str] = set()
     for idx, line in enumerate(lines, start=1):
+        if idx in ref_def_lines:
+            continue
         claim_text = _clean_claim_sentence(line)
         for m in _REF_USE_RE.finditer(line):
-            anchor, label = m.group(1).strip(), m.group(2).strip().lower()
+            anchor = m.group(1).strip()
+            label = (m.group(2) or m.group(1)).strip().lower()
             if label in ref_defs:
                 url, _ = ref_defs[label]
                 used_refs.add(label)
@@ -108,8 +532,6 @@ def extract_citations(markdown_text: str, note_rel_path: str) -> list[ExtractedC
                         )
                     )
         for m in _FOOTNOTE_USE_RE.finditer(line):
-            if _REF_DEF_RE.match(line):
-                continue
             label = m.group(1).strip().lower()
             if label in ref_defs:
                 url, _ = ref_defs[label]
@@ -130,85 +552,80 @@ def extract_citations(markdown_text: str, note_rel_path: str) -> list[ExtractedC
                         )
                     )
 
-    # 2. Inline Markdown links and bare/angle URLs per line
-    for idx, line in enumerate(lines, start=1):
-        if _REF_DEF_RE.match(line):
-            continue
-        claim_text = _clean_claim_sentence(line)
+    # 2. Inline links, autolinks, and bare URLs
+    def _line_claim(line_no: int, fallback: str) -> str:
+        raw_line = lines[line_no - 1] if 0 < line_no <= len(lines) else ""
+        cleaned_claim = _clean_claim_sentence(raw_line)
+        return cleaned_claim or fallback
 
-        for m in _INLINE_LINK_RE.finditer(line):
-            anchor = m.group(1).strip()
-            url = m.group(2).strip()
-            key = (idx, url)
-            if key not in seen_spans:
-                seen_spans.add(key)
-                results.append(
-                    ExtractedCitation(
-                        note_rel_path=note_rel_path,
-                        line_number=idx,
-                        claim=claim_text or anchor,
-                        url=url,
-                        anchor_text=anchor,
-                        kind="inline",
-                        raw_match=m.group(0),
-                    )
+    for sp in inline_spans:
+        key = (sp.line_number, sp.url)
+        if key not in seen_spans:
+            seen_spans.add(key)
+            results.append(
+                ExtractedCitation(
+                    note_rel_path=note_rel_path,
+                    line_number=sp.line_number,
+                    claim=_line_claim(sp.line_number, sp.label or sp.url),
+                    url=sp.url,
+                    anchor_text=sp.label,
+                    kind="inline",
+                    raw_match=cleaned[sp.outer_start : sp.outer_end],
                 )
+            )
 
-        line_no_inline = _INLINE_LINK_RE.sub(" ", line)
-        for m in _ANGLE_URL_RE.finditer(line_no_inline):
-            url = m.group(1).strip()
-            key = (idx, url)
-            if key not in seen_spans:
-                seen_spans.add(key)
-                results.append(
-                    ExtractedCitation(
-                        note_rel_path=note_rel_path,
-                        line_number=idx,
-                        claim=claim_text or url,
-                        url=url,
-                        anchor_text="",
-                        kind="bare",
-                        raw_match=m.group(0),
-                    )
+    for sp in autolink_spans:
+        key = (sp.line_number, sp.url)
+        if key not in seen_spans:
+            seen_spans.add(key)
+            results.append(
+                ExtractedCitation(
+                    note_rel_path=note_rel_path,
+                    line_number=sp.line_number,
+                    claim=_line_claim(sp.line_number, sp.url),
+                    url=sp.url,
+                    anchor_text="",
+                    kind="bare",
+                    raw_match=cleaned[sp.outer_start : sp.outer_end],
                 )
+            )
 
-        line_no_angle = _ANGLE_URL_RE.sub(" ", line_no_inline)
-        for m in _BARE_URL_RE.finditer(line_no_angle):
-            url = m.group(1).rstrip(".,;:")
-            key = (idx, url)
-            if key not in seen_spans:
-                seen_spans.add(key)
-                results.append(
-                    ExtractedCitation(
-                        note_rel_path=note_rel_path,
-                        line_number=idx,
-                        claim=claim_text or url,
-                        url=url,
-                        anchor_text="",
-                        kind="bare",
-                        raw_match=url,
-                    )
+    for sp in bare_spans:
+        key = (sp.line_number, sp.url)
+        if key not in seen_spans:
+            seen_spans.add(key)
+            results.append(
+                ExtractedCitation(
+                    note_rel_path=note_rel_path,
+                    line_number=sp.line_number,
+                    claim=_line_claim(sp.line_number, sp.url),
+                    url=sp.url,
+                    anchor_text="",
+                    kind="bare",
+                    raw_match=cleaned[sp.outer_start : sp.outer_end],
                 )
+            )
 
     # 3. Any unreferenced reference definitions
-    for label, (url, def_line) in ref_defs.items():
+    for sp in ref_defs_spans:
+        label = sp.label.lower()
         if label.startswith("^") and label[1:] in used_refs:
             continue
         if label in used_refs:
             continue
-        key = (def_line, url)
+        key = (sp.line_number, sp.url)
         if key not in seen_spans:
             seen_spans.add(key)
-            raw_line = lines[def_line - 1] if 0 < def_line <= len(lines) else ""
+            raw_line = lines[sp.line_number - 1] if 0 < sp.line_number <= len(lines) else ""
             results.append(
                 ExtractedCitation(
                     note_rel_path=note_rel_path,
-                    line_number=def_line,
-                    claim=_clean_claim_sentence(raw_line) or label,
-                    url=url,
-                    anchor_text=label,
+                    line_number=sp.line_number,
+                    claim=_clean_claim_sentence(raw_line) or sp.label,
+                    url=sp.url,
+                    anchor_text=sp.label,
                     kind="reference",
-                    raw_match=raw_line.strip(),
+                    raw_match=cleaned[sp.outer_start : sp.outer_end],
                 )
             )
 
@@ -216,19 +633,37 @@ def extract_citations(markdown_text: str, note_rel_path: str) -> list[ExtractedC
 
 
 def replace_citation_url(markdown_text: str, old_url: str, new_url: str) -> tuple[str, bool]:
-    """Replace old_url with new_url and record the previous URL in an HTML comment."""
-    if old_url not in markdown_text or old_url == new_url:
+    """Replace active occurrences of old_url with new_url, preserving inert spans, formatting, and EOL/BOM."""
+    if not old_url or old_url == new_url or old_url not in markdown_text:
         return markdown_text, False
 
-    comment = f"<!-- was: {old_url} -->"
-    # Inline link: [text](old_url) -> [text](new_url) <!-- was: old_url -->
-    inline_pattern = re.compile(r"(\[[^\]]+\]\()" + re.escape(old_url) + r"(\))")
-    updated, count = inline_pattern.subn(rf"\g<1>{new_url}\g<2> {comment}", markdown_text)
-    if count > 0:
-        return updated, True
+    cleaned = _strip_comments_and_code(markdown_text)
+    ref_defs, inline_links, autolinks, bare_urls = _scan_all_links(cleaned)
+    matches = [sp for sp in [*ref_defs, *inline_links, *autolinks, *bare_urls] if sp.url == old_url]
+    if not matches:
+        return markdown_text, False
 
-    # Reference definition or bare URL
-    updated = markdown_text.replace(old_url, f"{new_url} {comment}")
+    eol = "\r\n" if "\r\n" in markdown_text else "\n"
+    comment = f"<!-- was: {old_url} -->"
+    updated = markdown_text
+    # Apply right-to-left so earlier string offsets remain valid
+    for sp in sorted(matches, key=lambda item: item.url_start, reverse=True):
+        if sp.kind == "ref_def":
+            updated = (
+                updated[: sp.url_start]
+                + new_url
+                + updated[sp.url_end : sp.outer_end]
+                + f"{eol}{comment}"
+                + updated[sp.outer_end :]
+            )
+        else:
+            updated = (
+                updated[: sp.url_start]
+                + new_url
+                + updated[sp.url_end : sp.outer_end]
+                + f" {comment}"
+                + updated[sp.outer_end :]
+            )
     return updated, True
 
 

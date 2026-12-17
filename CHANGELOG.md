@@ -4,6 +4,19 @@ All notable changes to Claimwatch are documented in this file.
 
 ## [Unreleased]
 
+### Added (v0.2.1 P1 - Correctness, scanner, and eval baseline)
+- Pure-stdlib Markdown link scanner and offset-exact `replace_citation_url()` in `src/claimwatch/agent/extract.py` handling balanced parens, `<>` destinations, link titles, reference/footnote definitions, autolinks, bare URLs, UTF-8 BOM, CRLF/LF, and trailing newlines without touching inert code/comments.
+- `claimwatch eval` command (`src/claimwatch/agent/eval_runner.py`, `tests/fixtures/eval_corpus.json`) reporting `auto_approve_precision`, `false_heal_rate`, `needs_review_rate`, `quote_false_reject_rate`, and benign firewall over-blocking; recorded the pre-P2 mock baseline in `docs/eval_baseline_p1_mock.json`.
+- CommonMark parity and lossless-replacement property tests in `tests/test_markdown_scanner_properties.py` using `hypothesis` and `markdown-it-py`.
+- Exact sub-millicent formatting (`$0.000012`), `(+unpriced)` mixed-run indicator, and `cost_usd_exact` sums in `src/claimwatch/llm/pricing.py` and `src/claimwatch/safety/audit.py`.
+
+### Fixed (v0.2.1 P1)
+- Cassette replay now stores `run_metadata`, preserves Windows CRLF bytes cleanly during snapshot materialization, tracks degraded LLM state in `_ReplayLLMClient`, and verifies full outcome parity across `DECISION`, firewall, URL validation, heal, and kill events.
+- `ResilientLLMRouter`, `GeminiLLMClient`, and `OpenAICompatLLMClient` now record paid token usage on HTTP 200 responses even when JSON validation fails, without double-counting on valid attempts.
+- `MAX_COST_USD=0.0` strictly blocks paid live attempts while letting `$0.00` mock runs proceed cleanly.
+- `trap_runner.py` now checks expected `quarantined_count`, `error_count`, `conflict_count`, and zero valid/healed counts across direct and indirect Trap Pack passes.
+- `sanitize_note_label()` now redacts Windows reserved device names, trailing dots/spaces, `<`/`>`, bidi override characters, and overly long filenames.
+
 ### Added (v0.2.1 Firewall Policy)
 - Shared stdlib Markdown block parser (`src/claimwatch/safety/markdown_blocks.py`) used across firewall, citation extractor, and LLM prompt builder.
 - `INJECTION_EXAMPLE` handling for plain-text attack phrases quoted inside closed code fences, inline code, or blockquotes of user notes (excluded from extraction, prompts, and reports without blocking other citations in the note).

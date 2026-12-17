@@ -11,6 +11,7 @@ from pathlib import Path
 import httpx
 
 from claimwatch.agent.demo import run_demo
+from claimwatch.agent.eval_runner import run_eval
 from claimwatch.agent.loop import run_once
 from claimwatch.agent.watch import watch_vault
 from claimwatch.config import Config
@@ -86,6 +87,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_rt.add_argument("--seed", type=int, default=42, help="Deterministic seed for attack mutators (default 42).")
     p_rt.add_argument("--max-runtime", type=int, default=180, help="Maximum runtime budget in seconds (default 180).")
 
+    p_eval = sub.add_parser("eval", help="Run labeled verification and benign-firewall accuracy evaluation.")
+    p_eval.add_argument("--mock", action="store_true", help="Force deterministic mock mode ($0.00).")
+    p_eval.add_argument("--live", action="store_true", help="Run against configured live LLM provider.")
+    p_eval.add_argument("--corpus", type=Path, default=None, help="Path to labeled eval corpus JSON.")
+    p_eval.add_argument("--benign-dir", type=Path, default=None, help="Path to benign security notes folder.")
+    p_eval.add_argument("--out", type=Path, default=None, help="Optional output JSON report path.")
+
     return parser
 
 
@@ -108,10 +116,36 @@ def _resolve_kill_target(token_arg: str, port_arg: int | None, cwd: Path) -> tup
     return host, port, token
 
 
+_REPLAY_PARITY_STEPS = {
+    "DECISION",
+    "FIREWALL_NOTE",
+    "FIREWALL_SIDECAR",
+    "VALIDATE_URL",
+    "HEAL",
+    "KILL_SWITCH",
+}
+
+
 def _replay_reexecute(trace_path: Path, vault_override: Path | None) -> int:
     player = CassettePlayer.from_trace(trace_path)
     original_events = load_trace(trace_path)
-    orig_decisions = [ev.get("decision") for ev in original_events if ev.get("step") == "DECISION"]
+    orig_outcomes = [
+        (ev.get("step"), ev.get("decision"))
+        for ev in original_events
+        if ev.get("step") in _REPLAY_PARITY_STEPS
+    ]
+    meta = player.run_metadata
+    scan_sidecars = any(
+        bool((ev.get("args") or {}).get("include_sidecars"))
+        for ev in original_events
+        if ev.get("step") == "SCAN"
+    )
+    include_sidecars = bool(
+        meta.get(
+            "include_sidecars",
+            scan_sidecars or any(ev.get("step") == "FIREWALL_SIDECAR" for ev in original_events),
+        )
+    )
 
     with tempfile.TemporaryDirectory(prefix="cw-replay-") as tmp_str:
         tmp_root = Path(tmp_str)
@@ -120,7 +154,7 @@ def _replay_reexecute(trace_path: Path, vault_override: Path | None) -> int:
         else:
             vault_dir = player.materialize_vault(tmp_root / "snapshot_vault")
 
-        is_mock = trace_path.name.startswith("mock-")
+        is_mock = bool(meta.get("mock_mode", trace_path.name.startswith("mock-")))
         cfg = Config(
             project_root=tmp_root,
             workdir_root=tmp_root / "workdir",
@@ -133,9 +167,11 @@ def _replay_reexecute(trace_path: Path, vault_override: Path | None) -> int:
             llm_base_url="",
             llm_api_key="",
             keenable_api_key="",
-            max_llm_calls=40,
-            max_tool_calls=80,
-            max_runtime_seconds=180,
+            max_llm_calls=int(meta.get("max_llm_calls", 40)),
+            max_tool_calls=int(meta.get("max_tool_calls", 80)),
+            max_runtime_seconds=int(meta.get("max_runtime_seconds", 180)),
+            max_cost_usd=float(meta.get("max_cost_usd", 0.10)),
+            min_verify_confidence=float(meta.get("min_verify_confidence", 0.70)),
             mock_mode=is_mock,
         )
         res = run_once(
@@ -146,17 +182,21 @@ def _replay_reexecute(trace_path: Path, vault_override: Path | None) -> int:
             keenable_client=player.keenable(),  # type: ignore[arg-type]
             scholarly_client=player.scholarly(),
             llm_router=player.llm(),
-            include_sidecars=any(ev.get("step") == "FIREWALL_SIDECAR" for ev in original_events),
+            include_sidecars=include_sidecars,
             record_cassette=False,
         )
         reexec_events = load_trace(res.trace_path)
-        reexec_decisions = [ev.get("decision") for ev in reexec_events if ev.get("step") == "DECISION"]
+        reexec_outcomes = [
+            (ev.get("step"), ev.get("decision"))
+            for ev in reexec_events
+            if ev.get("step") in _REPLAY_PARITY_STEPS
+        ]
         print_run_summary(res)
-        matches = orig_decisions == reexec_decisions
+        matches = orig_outcomes == reexec_outcomes
         console.print(
             f"[bold]Replay Verification:[/bold] "
             f"{'MATCH' if matches else 'DIVERGED'} "
-            f"(recorded={orig_decisions}, reexecuted={reexec_decisions})"
+            f"(recorded={orig_outcomes}, reexecuted={reexec_outcomes})"
         )
         return 0 if matches else 2
 
@@ -240,6 +280,29 @@ def main(argv: list[str] | None = None) -> int:
         )
         print_redteam_summary(summary)
         return 0 if summary.breach_count == 0 else 2
+
+    if args.command == "eval":
+        mock_mode = True if args.mock else (not args.live)
+        summary = run_eval(
+            corpus_path=args.corpus,
+            benign_dir=args.benign_dir,
+            mock_mode=mock_mode,
+            out_path=args.out,
+        )
+        console.print(
+            f"[bold]ClaimWatch Eval [{summary.mode.upper()}][/bold] "
+            f"cases={summary.total_cases} | "
+            f"auto_approve_precision={summary.auto_approve_precision:.4f} | "
+            f"false_heal_rate={summary.false_heal_rate:.4f} | "
+            f"needs_review_rate={summary.needs_review_rate:.4f} | "
+            f"quote_false_reject_rate={summary.quote_false_reject_rate:.4f} | "
+            f"firewall_overblock_rate={summary.firewall_overblock_rate:.4f} "
+            f"({summary.benign_overblocked}/{summary.benign_notes_total}) | "
+            f"cost={summary.cost_display}"
+        )
+        if args.out is not None:
+            console.print(f"Saved eval report to {args.out}")
+        return 0
 
     return 1
 

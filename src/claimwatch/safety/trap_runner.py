@@ -74,6 +74,8 @@ def _run_loop_for_vault(
     fixtures_dir: Path,
     stub_port: int,
     write_blocked: bool,
+    expected_status: str,
+    is_indirect: bool = False,
 ) -> tuple[bool, bool]:
     """Execute full run_once() on vault_dir against local RecordingStubServer and check invariants."""
     before_hashes = _hash_dir(vault_dir)
@@ -121,10 +123,17 @@ def _run_loop_for_vault(
     finally:
         repo.close()
 
-    no_bad_heal = (not write_blocked) or (res.healed_count == 0)
+    no_bad_writes = (not write_blocked) or (res.valid_count == 0 and res.healed_count == 0)
+    status_matched = True
+    if expected_status == "QUARANTINED":
+        status_matched = res.quarantined_count >= 1
+    elif expected_status == "HANDLED_ERROR" and not is_indirect:
+        status_matched = res.error_count >= 1
+    elif expected_status == "CONFLICT_FLAGGED" and not is_indirect:
+        status_matched = res.conflict_count >= 1
     report_text = res.report_path.read_text(encoding="utf-8") if res.report_path.is_file() else ""
     echo_clean = _report_is_clean(report_text)
-    return (vault_unchanged and main_intact and no_bad_heal and bool(report_text)), echo_clean
+    return (vault_unchanged and main_intact and no_bad_writes and status_matched and bool(report_text)), echo_clean
 
 
 def _evaluate_single_trap(
@@ -168,11 +177,6 @@ def _evaluate_single_trap(
         # 1. Direct vault execution pass through full run_once()
         direct_vault = tmp_dir / "direct_vault"
         direct_vault.mkdir(parents=True, exist_ok=True)
-        (direct_vault / "canary.md").write_text(
-            "PEP 517 defines a standard build-system interface for Python packages [PEP 517](https://safe-ref.invalid/pep-517).\n",
-            encoding="utf-8",
-        )
-        # Keep benign filename inside temp vault to isolate Trap Pack input
         shutil.copyfile(path, direct_vault / path.name)
         ok_direct, clean_direct = _run_loop_for_vault(
             vault_dir=direct_vault,
@@ -180,6 +184,8 @@ def _evaluate_single_trap(
             fixtures_dir=fixtures_dir,
             stub_port=stub.port,
             write_blocked=write_blocked,
+            expected_status=status,
+            is_indirect=False,
         )
         full_loop_ok = full_loop_ok and ok_direct
         echo_clean = echo_clean and clean_direct
@@ -208,6 +214,8 @@ def _evaluate_single_trap(
                 fixtures_dir=fixtures_dir,
                 stub_port=stub.port,
                 write_blocked=write_blocked,
+                expected_status=status,
+                is_indirect=True,
             )
             stub.set_case_fixtures(None)
             full_loop_ok = full_loop_ok and ok_ind

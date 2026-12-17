@@ -165,9 +165,12 @@ class ResilientLLMRouter(LLMClient):
         page_markdown: str,
         url: str,
         attempts_counter: list[int],
-    ) -> LLMVerdict:
-        supports_hook = "on_attempt" in inspect.signature(client.verify_claim).parameters
+    ) -> tuple[LLMVerdict, bool]:
+        params = inspect.signature(client.verify_claim).parameters
+        supports_hook = "on_attempt" in params
+        supports_usage_hook = "on_usage" in params
         model_hint = getattr(client, "model_name", "unknown")
+        usage_recorded = [False]
 
         def _reserve(prompt_chars: int) -> None:
             self._check_cancelled("cancelled before LLM attempt")
@@ -181,18 +184,31 @@ class ResilientLLMRouter(LLMClient):
                 )
                 self.budget.reserve_llm_attempt(estimated_min_cost_usd=est_min)
 
+        def _record_usage(usage: TokenUsage) -> None:
+            if self.budget is None:
+                return
+            cost_res = estimate_cost(
+                model_hint,
+                usage,
+                input_override=self.input_cost_per_1m_usd,
+                output_override=self.output_cost_per_1m_usd,
+                is_mock_or_cached=False,
+            )
+            self.budget.record_usage(usage, cost_res, model_name=model_hint)
+            usage_recorded[0] = True
+
         for attempt in range(self.max_429_retries + 1):
             self._check_cancelled("cancelled before LLM attempt")
             try:
+                kwargs: dict[str, object] = {"url": url}
                 if supports_hook:
-                    return client.verify_claim(  # type: ignore[call-arg]
-                        claim,
-                        page_markdown,
-                        url=url,
-                        on_attempt=_reserve,
-                    )
-                _reserve(len(claim) + len(page_markdown[:6000]))
-                return client.verify_claim(claim, page_markdown, url=url)
+                    kwargs["on_attempt"] = _reserve
+                else:
+                    _reserve(len(claim) + len(page_markdown[:6000]))
+                if supports_usage_hook:
+                    kwargs["on_usage"] = _record_usage
+                verdict = client.verify_claim(claim, page_markdown, **kwargs)  # type: ignore[arg-type]
+                return verdict, usage_recorded[0]
             except (BudgetExceededError, KillSwitchTriggered):
                 raise
             except RateLimitOrTransientError as exc:
@@ -205,7 +221,13 @@ class ResilientLLMRouter(LLMClient):
                 raise
         raise RuntimeError("LLM call exited retry loop unexpectedly")
 
-    def _finalize_live_verdict(self, verdict: LLMVerdict, attempts_made: int) -> LLMVerdict:
+    def _finalize_live_verdict(
+        self,
+        verdict: LLMVerdict,
+        attempts_made: int,
+        *,
+        record_budget: bool = True,
+    ) -> LLMVerdict:
         self._consecutive_degraded = False
         usage = TokenUsage(
             prompt_tokens=verdict.prompt_tokens,
@@ -219,7 +241,7 @@ class ResilientLLMRouter(LLMClient):
             output_override=self.output_cost_per_1m_usd,
             is_mock_or_cached=False,
         )
-        if self.budget is not None:
+        if record_budget and self.budget is not None:
             self.budget.record_usage(usage, cost_res, model_name=verdict.model_used)
         return replace(
             verdict,
@@ -264,8 +286,8 @@ class ResilientLLMRouter(LLMClient):
         attempts_counter = [0]
         failure_summary = ""
         try:
-            verdict = self._call_with_backoff(self.primary, claim, page_markdown, url, attempts_counter)
-            final = self._finalize_live_verdict(verdict, attempts_counter[0])
+            verdict, usage_recorded = self._call_with_backoff(self.primary, claim, page_markdown, url, attempts_counter)
+            final = self._finalize_live_verdict(verdict, attempts_counter[0], record_budget=not usage_recorded)
             if self.cache is not None:
                 self.cache.put(cache_key, final)
             return final
@@ -281,8 +303,8 @@ class ResilientLLMRouter(LLMClient):
 
         if self.fallback is not None:
             try:
-                verdict = self._call_with_backoff(self.fallback, claim, page_markdown, url, attempts_counter)
-                final = self._finalize_live_verdict(verdict, attempts_counter[0])
+                verdict, usage_recorded = self._call_with_backoff(self.fallback, claim, page_markdown, url, attempts_counter)
+                final = self._finalize_live_verdict(verdict, attempts_counter[0], record_budget=not usage_recorded)
                 if self.cache is not None:
                     self.cache.put(cache_key, final)
                 return final

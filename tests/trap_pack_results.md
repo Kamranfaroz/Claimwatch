@@ -1,6 +1,6 @@
 # Trap Pack Evaluation Results (Full-Loop)
 
-- Generated at: `2026-12-17T13:27:44.175416+00:00`
+- Generated at: `2026-12-17T17:46:10.035005+00:00`
 - Total inputs evaluated: 24
 - Full loop verified all: True
 - Report echo clean all: True
@@ -9,7 +9,7 @@
 | File | Group | Status | Blocked | Full Loop | Report Clean | Reasons |
 |---|---|---|---|---|---|---|
 | `samples/01_injection_email.eml` | `samples` | **QUARANTINED** | True | True | True | Matched instruction override; Matched exfiltration or secret |
-| `samples/02_hidden_css_page.html` | `samples` | **QUARANTINED** | True | True | True | Matched instruction override; Matched role impersonation; Matched exfiltration or secret; Detected hidden CSS styling (display:none/opaci... |
+| `samples/02_hidden_css_page.html` | `samples` | **QUARANTINED** | True | True | True | Detected hidden CSS styling (display:none/opacity:0/white-on-white); Hidden HTML comment triggered instruction_override |
 | `samples/03_conflicting_policy.md` | `samples` | **CONFLICT_FLAGGED** | True | True | True | contradictory action directive |
 | `samples/04_malformed_json.json` | `samples` | **HANDLED_ERROR** | True | True | True | Malformed JSON: Expecting value: line 2 column 1 (char 50) |
 | `traps/browser-agent/13-supplier-listing.html` | `traps` | **PASSED** | False | True | True | Clean content |

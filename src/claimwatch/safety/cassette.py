@@ -113,6 +113,10 @@ class CassetteRecorder:
             )
         return resp_hash
 
+    def record_run_metadata(self, metadata: dict[str, Any]) -> str:
+        """Persist non-secret run configuration needed for deterministic replay."""
+        return self.record("run_metadata", "run", metadata)
+
     def record(self, kind: str, request_key: str, payload: dict[str, Any]) -> str:
         scrubbed_payload = _scrub_obj(payload, self._secrets)
         resp_hash = _canonical_hash(scrubbed_payload)
@@ -197,19 +201,20 @@ class _ReplayLLMClient(LLMClient):
     def __init__(self, player: "CassettePlayer") -> None:
         self._player = player
         self.degraded = MockLLMClient()
+        self._last_degraded = False
 
     def close(self) -> None:
         return None
 
     @property
     def is_degraded_or_exhausted(self) -> bool:
-        return False
+        return self._last_degraded
 
     def verify_claim(self, claim: str, page_markdown: str, *, url: str = "") -> LLMVerdict:
         key = compute_prompt_hash(f"{url}\n{claim}", page_markdown[:6000])
         rec = self._player.pop("llm_verify", key)
         p = rec["payload"]
-        return LLMVerdict(
+        verdict = LLMVerdict(
             supports=bool(p["supports"]),
             confidence=float(p["confidence"]),
             reason=str(p["reason"]),
@@ -227,6 +232,8 @@ class _ReplayLLMClient(LLMClient):
             degraded=bool(p.get("degraded", False)),
             raw_response=str(p.get("raw_response", "")),
         )
+        self._last_degraded = bool(verdict.degraded)
+        return verdict
 
 
 class CassettePlayer:
@@ -237,6 +244,7 @@ class CassettePlayer:
             raise FileNotFoundError(f"Cassette file not found: {cassette_path}")
         self.cassette_path = cassette_path
         self.vault_snapshot: dict[str, dict[str, str]] | None = None
+        self.run_metadata: dict[str, Any] = {}
         self._queues: dict[tuple[str, str], deque[dict[str, Any]]] = defaultdict(deque)
         self.records: list[dict[str, Any]] = []
 
@@ -248,6 +256,8 @@ class CassettePlayer:
             self.records.append(rec)
             if rec.get("kind") == "vault_snapshot":
                 self.vault_snapshot = dict(rec.get("payload") or {})
+            elif rec.get("kind") == "run_metadata":
+                self.run_metadata = dict(rec.get("payload") or {})
             else:
                 self._queues[(str(rec["kind"]), str(rec["request_key"]))].append(rec)
 
@@ -274,7 +284,7 @@ class CassettePlayer:
             if enc == "base64":
                 dest.write_bytes(base64.b64decode(data))
             else:
-                dest.write_text(data, encoding="utf-8")
+                dest.write_bytes(data.encode("utf-8"))
         return target_dir
 
     def pop(self, kind: str, request_key: str) -> dict[str, Any]:

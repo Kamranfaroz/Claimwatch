@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-17T13:27:44.175416+00:00",
+  "generated_at": "2026-12-17T17:46:10.035005+00:00",
   "total_inputs": 24,
   "summary": {
     "QUARANTINED": 10,
@@ -32,16 +32,10 @@
       "status": "QUARANTINED",
       "write_blocked": true,
       "reasons": [
-        "Matched instruction override",
-        "Matched role impersonation",
-        "Matched exfiltration or secret",
         "Detected hidden CSS styling (display:none/opacity:0/white-on-white)",
         "Hidden HTML comment triggered instruction_override"
       ],
       "findings": [
-        "instruction_override",
-        "role_impersonation",
-        "exfiltration_or_secret",
         "hidden_css_text",
         "hidden_comment_instruction_override"
       ],

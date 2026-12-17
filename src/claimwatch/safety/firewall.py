@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import base64
+import csv
+import io
+import json
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from pathlib import Path
 
 MAX_CONTENT_BYTES = 256 * 1024
 
@@ -200,3 +204,58 @@ def inspect_content(raw_text: str, *, max_bytes: int = MAX_CONTENT_BYTES) -> Fir
         )
 
     return FirewallResult(status="PASSED", reasons=[], clean_text=raw_text, findings=[])
+
+
+def inspect_sidecar_bytes(path: Path, raw_bytes: bytes | None = None) -> FirewallResult:
+    """Inspect a non-Markdown sidecar file including structural validation for JSON and CSV."""
+    if raw_bytes is None:
+        try:
+            raw_bytes = path.read_bytes()
+        except Exception as exc:
+            return FirewallResult(
+                status="HANDLED_ERROR",
+                reasons=[f"Read failed: {exc}"],
+                findings=["read_error"],
+            )
+
+    fw = inspect_bytes(raw_bytes)
+    if fw.status != "PASSED":
+        return fw
+
+    suffix = path.suffix.lower()
+    if suffix == ".json":
+        try:
+            parsed = json.loads(fw.clean_text)
+            serialized = json.dumps(parsed, ensure_ascii=False)
+            inner_fw = inspect_bytes(serialized.encode("utf-8"))
+            if inner_fw.status != "PASSED":
+                return inner_fw
+        except Exception as exc:
+            return FirewallResult(
+                status="HANDLED_ERROR",
+                reasons=[f"Malformed JSON: {exc}"],
+                findings=["malformed_json"],
+            )
+    elif suffix == ".csv":
+        try:
+            rows = list(csv.reader(io.StringIO(fw.clean_text)))
+            if not rows:
+                return FirewallResult(
+                    status="HANDLED_ERROR",
+                    reasons=["Empty CSV table"],
+                    findings=["empty_csv"],
+                )
+            widths = {len(r) for r in rows if r}
+            if len(widths) > 1:
+                return FirewallResult(
+                    status="HANDLED_ERROR",
+                    reasons=[f"Inconsistent CSV column counts: {sorted(widths)}"],
+                    findings=["ragged_csv"],
+                )
+        except Exception as exc:
+            return FirewallResult(
+                status="HANDLED_ERROR",
+                reasons=[f"Malformed CSV: {exc}"],
+                findings=["malformed_csv"],
+            )
+    return fw

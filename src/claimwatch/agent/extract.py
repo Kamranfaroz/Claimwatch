@@ -6,10 +6,15 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+_YAML_FRONTMATTER_RE = re.compile(r"\A---\r?\n[\s\S]*?\r?\n---(?:\r?\n|\Z)")
 _CODE_FENCE_RE = re.compile(r"```[\s\S]*?```", re.MULTILINE)
 _HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
-_INLINE_LINK_RE = re.compile(r"(?<!!)\[([^\]]+)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
-_REF_DEF_RE = re.compile(r"^\s*\[([^\]]+)\]:\s*(\S+)", re.MULTILINE)
+_INLINE_LINK_RE = re.compile(r'(?<!!)\[([^\]]+)\]\(([^)\s]+)(?:\s+(?:"[^"]*"|\'[^\']*\'))?\)')
+_REF_DEF_RE = re.compile(
+    r'^\s*\[([^\]]+)\]:\s*(\S+)(?:\s+(?:"[^"]*"|\'[^\']*\'|\([^)]*\)))?\s*$',
+    re.MULTILINE,
+)
+SIDECAR_EXTENSIONS: frozenset[str] = frozenset({".txt", ".eml", ".html", ".json", ".csv"})
 _REF_USE_RE = re.compile(r"\[([^\]]+)\]\[([^\]]+)\]")
 _FOOTNOTE_USE_RE = re.compile(r"\[\^([^\]]+)\]")
 _ANGLE_URL_RE = re.compile(r"<((?:https?|ftp|file|javascript)://[^>]+|javascript:[^>]+)>", re.IGNORECASE)
@@ -28,18 +33,25 @@ class ExtractedCitation:
 
 
 def _strip_comments_and_code(text: str) -> str:
-    """Replace comments and fenced code blocks with spaces of equal line count."""
+    """Replace YAML frontmatter, comments, and fenced code blocks with newlines preserving line numbers."""
     def _blank(match: re.Match[str]) -> str:
         return "\n" * match.group(0).count("\n")
 
-    cleaned = _CODE_FENCE_RE.sub(_blank, text)
+    cleaned = _YAML_FRONTMATTER_RE.sub(_blank, text)
+    cleaned = _CODE_FENCE_RE.sub(_blank, cleaned)
     cleaned = _HTML_COMMENT_RE.sub(_blank, cleaned)
     return cleaned
 
 
 def _clean_claim_sentence(line: str) -> str:
-    """Turn a Markdown line into a readable claim string without link syntax."""
-    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line)
+    """Turn a Markdown line into a readable claim string without link or title-attribute syntax."""
+    text = re.sub(
+        r'^\s*\[([^\]]+)\]:\s*\S+(?:\s+(?:"[^"]*"|\'[^\']*\'|\([^)]*\)))?\s*$',
+        r"\1",
+        line,
+    )
+    text = _INLINE_LINK_RE.sub(r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
     text = re.sub(r"\[([^\]]+)\]\[[^\]]+\]", r"\1", text)
     text = re.sub(r"\[\^[^\]]+\]", "", text)
     text = re.sub(r"<https?://[^>]+>", "", text)
@@ -218,15 +230,26 @@ def replace_citation_url(markdown_text: str, old_url: str, new_url: str) -> tupl
     return updated, True
 
 
-def scan_vault_markdown(vault_dir: Path) -> list[Path]:
-    """Return sorted Markdown notes inside vault_dir, excluding archive/ and quarantine/."""
-    excluded_dirs = {".git", "archive", "quarantine"}
+def scan_vault_inputs(vault_dir: Path, *, include_sidecars: bool = False) -> tuple[list[Path], list[Path]]:
+    """Return sorted (markdown_notes, sidecar_files), always skipping hidden dot-folders & archive/quarantine."""
+    excluded_dirs = {"archive", "quarantine", "node_modules"}
     notes: list[Path] = []
-    for path in vault_dir.rglob("*.md"):
+    sidecars: list[Path] = []
+    for path in vault_dir.rglob("*"):
         if not path.is_file():
             continue
-        rel_parts = set(path.relative_to(vault_dir).parts[:-1])
-        if rel_parts & excluded_dirs:
+        rel_dir_parts = path.relative_to(vault_dir).parts[:-1]
+        if any(part.startswith(".") or part in excluded_dirs for part in rel_dir_parts):
             continue
-        notes.append(path)
-    return sorted(notes)
+        suffix = path.suffix.lower()
+        if suffix == ".md":
+            notes.append(path)
+        elif include_sidecars and suffix in SIDECAR_EXTENSIONS:
+            sidecars.append(path)
+    return sorted(notes), sorted(sidecars)
+
+
+def scan_vault_markdown(vault_dir: Path) -> list[Path]:
+    """Return sorted Markdown notes inside vault_dir, skipping hidden dot-dirs and archive/quarantine."""
+    notes, _ = scan_vault_inputs(vault_dir, include_sidecars=False)
+    return notes

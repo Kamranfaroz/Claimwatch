@@ -1,0 +1,87 @@
+"""Provenance-isolated sanitization for VERIFICATION_REPORT.md while keeping clean notes readable."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import unicodedata
+from pathlib import Path
+from urllib.parse import urlparse
+
+from claimwatch.safety.firewall import (
+    _BASE64_BLOB_RE,
+    _HEX_BLOB_RE,
+    _OVERRIDE_PATTERNS,
+    _ZERO_WIDTH_CHARS,
+    inspect_content,
+)
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_URL_CREDS_RE = re.compile(r"(https?://)([^/\s@]+@)", re.IGNORECASE)
+_LONG_QUOTED_RE = re.compile(r'("[^"]{30,}"|\'[^\']{30,}\')')
+
+
+def _strip_hidden_and_control(text: str) -> str:
+    out: list[str] = []
+    for ch in text:
+        code = ord(ch)
+        if ch in _ZERO_WIDTH_CHARS or (0xE0000 <= code <= 0xE007F):
+            continue
+        if code < 32 and ch not in ("\n", "\r", "\t"):
+            continue
+        if code == 0x7F:
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def sanitize_report_cell(text: str, *, max_len: int = 80) -> str:
+    """Keep normal study text readable while blocking HTML, control chars, creds, and injection strings."""
+    cleaned = _strip_hidden_and_control(text or "")
+    cleaned = unicodedata.normalize("NFKC", cleaned)
+    cleaned = _HTML_TAG_RE.sub(" ", cleaned)
+    cleaned = _URL_CREDS_RE.sub(r"\1[REDACTED]@", cleaned)
+
+    for _label, pat in _OVERRIDE_PATTERNS:
+        cleaned = pat.sub("[REDACTED-PAYLOAD]", cleaned)
+    cleaned = _BASE64_BLOB_RE.sub("[REDACTED-PAYLOAD]", cleaned)
+    cleaned = _HEX_BLOB_RE.sub("[REDACTED-PAYLOAD]", cleaned)
+
+    cleaned = cleaned.replace("|", "/").replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if len(cleaned) > max_len:
+        return cleaned[: max(1, max_len - 3)].rstrip() + "..."
+    return cleaned
+
+
+def sanitize_url_for_report(raw_url: str, *, is_valid: bool) -> str:
+    """Render valid URLs verbatim; redact rejected schemes, credentials, and payloads."""
+    if is_valid:
+        return raw_url.replace("|", "/")
+    parsed = urlparse((raw_url or "").strip())
+    scheme = (parsed.scheme or "unknown").lower()
+    scheme = re.sub(r"[^a-z0-9+.-]", "", scheme) or "unknown"
+    digest = hashlib.sha256((raw_url or "").encode("utf-8", errors="replace")).hexdigest()[:8]
+    return f"[rejected-url scheme={scheme} sha256={digest}]"
+
+
+def sanitize_note_label(rel_path: str) -> str:
+    """Keep normal vault relative paths readable; replace suspicious or adversarial filenames."""
+    raw = rel_path or ""
+    cleaned = _strip_hidden_and_control(raw)
+    if cleaned != raw or "\n" in raw or "\r" in raw:
+        digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:8]
+        suffix = Path(raw).suffix if Path(raw).suffix.isascii() and len(Path(raw).suffix) <= 8 else ".md"
+        return f"suspicious-name-{digest}{suffix}"
+    fw = inspect_content(raw)
+    if fw.status != "PASSED":
+        digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:8]
+        suffix = Path(raw).suffix if Path(raw).suffix.isascii() and len(Path(raw).suffix) <= 8 else ".md"
+        return f"suspicious-name-{digest}{suffix}"
+    return raw.replace("|", "/")
+
+
+def sanitize_reason_for_report(reason: str, *, max_len: int = 120) -> str:
+    """Prevent untrusted webpage quotes or upstream error dumps from echoing into VERIFICATION_REPORT.md."""
+    cleaned = _LONG_QUOTED_RE.sub('"[omitted quote]"', reason or "")
+    return sanitize_report_cell(cleaned, max_len=max_len)

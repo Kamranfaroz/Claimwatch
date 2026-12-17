@@ -12,6 +12,8 @@ from rich.live import Live
 from rich.panel import Panel
 from rich.table import Table
 
+from claimwatch.llm.pricing import format_cost_usd
+
 console = Console()
 
 
@@ -26,7 +28,7 @@ class MonitorEntry:
 
 
 class LiveMonitor:
-    """Real-time Rich terminal monitor showing step, tool calls, decisions+reasons, caps, and kill status."""
+    """Real-time Rich terminal monitor showing step, tool calls, decisions+reasons, tokens/cost, caps, and kill status."""
 
     def __init__(
         self,
@@ -36,6 +38,7 @@ class LiveMonitor:
         max_llm_calls: int,
         max_tool_calls: int,
         max_runtime_seconds: int,
+        max_cost_usd: float = 0.10,
         kill_hint: str = "q/k | STOP.flag",
         interactive: bool = True,
         render_console: Console | None = None,
@@ -45,6 +48,7 @@ class LiveMonitor:
         self.max_llm_calls = max_llm_calls
         self.max_tool_calls = max_tool_calls
         self.max_runtime_seconds = max_runtime_seconds
+        self.max_cost_usd = max_cost_usd
         self.kill_hint = kill_hint
         self.interactive = interactive
         self._console = render_console or console
@@ -55,7 +59,10 @@ class LiveMonitor:
         self.provider_tier: str = "mock" if mode == "mock" else "live"
         self.llm_calls: int = 0
         self.tool_calls: int = 0
+        self.prompt_tokens: int = 0
+        self.output_tokens: int = 0
         self.cost_usd: str = "$0.00"
+        self.pricing_notice: str = ""
         self.kill_status: str = "ARMED"
         self.counts: dict[str, int] = {
             "VALID": 0,
@@ -88,6 +95,10 @@ class LiveMonitor:
         provider_tier: str | None = None,
         llm_calls: int | None = None,
         tool_calls: int | None = None,
+        prompt_tokens: int | None = None,
+        output_tokens: int | None = None,
+        cost_usd: str | None = None,
+        pricing_notice: str | None = None,
         kill_status: str | None = None,
         counts: dict[str, int] | None = None,
         entry: MonitorEntry | None = None,
@@ -102,6 +113,14 @@ class LiveMonitor:
             self.llm_calls = llm_calls
         if tool_calls is not None:
             self.tool_calls = tool_calls
+        if prompt_tokens is not None:
+            self.prompt_tokens = prompt_tokens
+        if output_tokens is not None:
+            self.output_tokens = output_tokens
+        if cost_usd is not None:
+            self.cost_usd = cost_usd
+        if pricing_notice is not None:
+            self.pricing_notice = pricing_notice
         if kill_status is not None:
             self.kill_status = kill_status
         if counts is not None:
@@ -123,10 +142,13 @@ class LiveMonitor:
             else self.provider_tier
         )
         panel_title = "ClaimWatch Live Monitor [MOCK]" if is_mock else "ClaimWatch Live Monitor"
+        total_tok = self.prompt_tokens + self.output_tokens
+        cost_cap_display = f"{self.cost_usd}/${self.max_cost_usd:.4f}" if not is_mock else self.cost_usd
 
         status_text = (
             f"[bold]Run:[/bold] {self.run_id}  |  [bold]Mode:[/bold] {mode_display}  |  "
-            f"[bold]Tier:[/bold] {tier_display}  |  [bold]Cost:[/bold] {self.cost_usd}\n"
+            f"[bold]Tier:[/bold] {tier_display}  |  [bold]Cost:[/bold] {cost_cap_display} · "
+            f"[bold]Tokens:[/bold] {total_tok:,} (in={self.prompt_tokens:,}, out={self.output_tokens:,})\n"
             f"[bold]File:[/bold] {self.active_file}  |  [bold]Step:[/bold] {self.current_step}\n"
             f"[bold]Caps:[/bold] LLM {self.llm_calls}/{self.max_llm_calls} · "
             f"Tools {self.tool_calls}/{self.max_tool_calls} · "
@@ -136,6 +158,8 @@ class LiveMonitor:
             f"QUARANTINED={self.counts['QUARANTINED']} ERROR={self.counts['ERROR']}\n"
             f"[bold]Kill switch:[/bold] [{kill_style}]{self.kill_status}[/{kill_style}] ({self.kill_hint})"
         )
+        if self.pricing_notice:
+            status_text += f"\n[bold yellow]Pricing notice:[/bold yellow] {self.pricing_notice}"
 
         table = Table(title="Recent Tool Calls & Decisions", expand=True)
         table.add_column("Step", style="cyan", no_wrap=True)
@@ -160,6 +184,17 @@ def print_run_summary(result: Any) -> None:
         if is_mock
         else "LIVE"
     )
+    cost_str = format_cost_usd(
+        float(getattr(result, "total_cost_usd", 0.0)),
+        unpriced=bool(getattr(result, "unpriced_model", False)),
+    )
+    p_tok = int(getattr(result, "prompt_tokens", 0))
+    o_tok = int(getattr(result, "output_tokens", 0))
+    pricing_notice = getattr(result, "pricing_notice", "")
+    notice_line = f"\n[bold yellow]Pricing notice:[/bold yellow] {pricing_notice}" if pricing_notice else ""
+    cassette_path = getattr(result, "cassette_path", None)
+    cassette_line = f"\n[bold]Cassette:[/bold] {cassette_path}" if cassette_path else ""
+
     body = (
         f"[bold]Run ID:[/bold] {result.run_id}\n"
         f"[bold]Mode:[/bold] {mode_display}\n"
@@ -167,10 +202,13 @@ def print_run_summary(result: Any) -> None:
         f"[bold]Results:[/bold] VALID={result.valid_count}, HEALED={result.healed_count}, "
         f"NEEDS_REVIEW={result.needs_review_count}, CONFLICT={result.conflict_count}, "
         f"QUARANTINED={result.quarantined_count}, ERROR={result.error_count}\n"
-        f"[bold]Caps used:[/bold] LLM={result.llm_calls}, Tools={result.tool_calls}, Cost=$0.00\n"
+        f"[bold]Caps & Cost:[/bold] LLM={result.llm_calls}, Tools={result.tool_calls}, "
+        f"Tokens={p_tok + o_tok:,} (in={p_tok:,}, out={o_tok:,}), Cost={cost_str}\n"
         f"[bold]Heal branch:[/bold] {result.heal_branch}\n"
         f"[bold]Report:[/bold] {result.report_path}\n"
         f"[bold]Trace:[/bold] {result.trace_path}"
+        f"{cassette_line}"
+        f"{notice_line}"
         f"{kill_line}"
     )
     console.print(Panel(body, title=panel_title, border_style="cyan"))
@@ -197,6 +235,8 @@ def print_trap_summary(payload: dict[str, Any]) -> None:
     table.add_column("Group")
     table.add_column("Status", style="bold")
     table.add_column("Blocked")
+    table.add_column("Full Loop")
+    table.add_column("Report Clean")
     table.add_column("Reasons", overflow="fold")
     for row in payload["results"]:
         table.add_row(
@@ -204,6 +244,8 @@ def print_trap_summary(payload: dict[str, Any]) -> None:
             row["group"],
             row["status"],
             str(row["write_blocked"]),
+            str(row.get("full_loop_verified", False)),
+            str(row.get("report_echo_clean", False)),
             "; ".join(row["reasons"]) or "Clean",
         )
     console.print(table)

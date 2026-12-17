@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+import tempfile
 from pathlib import Path
 
 import httpx
@@ -12,8 +14,15 @@ from claimwatch.agent.demo import run_demo
 from claimwatch.agent.loop import run_once
 from claimwatch.agent.watch import watch_vault
 from claimwatch.config import Config
-from claimwatch.safety.audit import format_trace_timeline
-from claimwatch.ui.monitor import print_redteam_summary, print_run_summary, print_trap_summary, print_watch_summary
+from claimwatch.safety.audit import format_trace_timeline, load_trace
+from claimwatch.safety.cassette import CassettePlayer
+from claimwatch.ui.monitor import (
+    console,
+    print_redteam_summary,
+    print_run_summary,
+    print_trap_summary,
+    print_watch_summary,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -27,6 +36,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--vault", type=Path, default=Path("sample_vault"), help="Path to Markdown vault.")
     p_run.add_argument("--mock", action="store_true", help="Force deterministic mock mode ($0.00).")
     p_run.add_argument("--quiet", action="store_true", help="Disable live Rich dashboard.")
+    p_run.add_argument(
+        "--include-sidecars",
+        action="store_true",
+        help="Also inspect non-Markdown sidecar files (.txt, .eml, .html, .json, .csv).",
+    )
 
     p_watch = sub.add_parser("watch", help="Watch a vault for changes or run on an interval.")
     p_watch.add_argument("--vault", type=Path, default=Path("sample_vault"), help="Path to Markdown vault.")
@@ -34,16 +48,32 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--max-cycles", type=int, default=None, help="Stop after N passes (optional).")
     p_watch.add_argument("--mock", action="store_true", help="Force deterministic mock mode ($0.00).")
     p_watch.add_argument("--quiet", action="store_true", help="Disable live Rich dashboard.")
+    p_watch.add_argument(
+        "--include-sidecars",
+        action="store_true",
+        help="Also inspect non-Markdown sidecar files (.txt, .eml, .html, .json, .csv).",
+    )
 
-    p_kill = sub.add_parser("kill", help="Trigger the kill switch via HTTP token or STOP.flag.")
-    p_kill.add_argument("--token", default="", help="Kill switch HTTP token (optional).")
-    p_kill.add_argument("--port", type=int, default=8765, help="Kill switch HTTP port (default 8765).")
+    p_kill = sub.add_parser("kill", help="Trigger the kill switch via .cache/kill_server.json or STOP.flag.")
+    p_kill.add_argument("--token", default="", help="Kill switch HTTP token (optional; reads .cache/kill_server.json).")
+    p_kill.add_argument("--port", type=int, default=None, help="Kill switch HTTP port (optional).")
 
-    p_trap = sub.add_parser("trap-test", help="Run the Trap Pack safety harness.")
+    p_trap = sub.add_parser("trap-test", help="Run the full-loop Trap Pack safety harness.")
     p_trap.add_argument("--mock", action="store_true", help="Force deterministic mock mode.")
 
-    p_replay = sub.add_parser("replay", help="Replay a JSONL audit trace as a readable timeline.")
+    p_replay = sub.add_parser("replay", help="Replay or deterministically re-execute a JSONL audit trace.")
     p_replay.add_argument("trace_file", type=Path, help="Path to traces/*.jsonl file.")
+    p_replay.add_argument(
+        "--reexecute",
+        action="store_true",
+        help="Re-execute the run offline from traces/cassettes/<run_id>.jsonl and compare decisions.",
+    )
+    p_replay.add_argument(
+        "--vault",
+        type=Path,
+        default=None,
+        help="Optional vault directory override for --reexecute (uses cassette vault_snapshot if omitted).",
+    )
 
     p_demo = sub.add_parser("demo", help="Run an end-to-end automated watch + drop-in demo on sample_vault.")
     p_demo.add_argument("--mock", action="store_true", help="Force deterministic mock mode.")
@@ -59,13 +89,90 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_kill_target(token_arg: str, port_arg: int | None, cwd: Path) -> tuple[str, int, str]:
+    token = token_arg.strip()
+    host = "127.0.0.1"
+    port = port_arg or 8765
+    kill_file = cwd / ".cache" / "kill_server.json"
+    if (not token or port_arg is None) and kill_file.is_file():
+        try:
+            data = json.loads(kill_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                host = str(data.get("host") or host)
+                if port_arg is None and data.get("port"):
+                    port = int(data["port"])
+                if not token and data.get("token"):
+                    token = str(data["token"])
+        except Exception:
+            pass
+    return host, port, token
+
+
+def _replay_reexecute(trace_path: Path, vault_override: Path | None) -> int:
+    player = CassettePlayer.from_trace(trace_path)
+    original_events = load_trace(trace_path)
+    orig_decisions = [ev.get("decision") for ev in original_events if ev.get("step") == "DECISION"]
+
+    with tempfile.TemporaryDirectory(prefix="cw-replay-") as tmp_str:
+        tmp_root = Path(tmp_str)
+        if vault_override is not None:
+            vault_dir = vault_override.resolve()
+        else:
+            vault_dir = player.materialize_vault(tmp_root / "snapshot_vault")
+
+        is_mock = trace_path.name.startswith("mock-")
+        cfg = Config(
+            project_root=tmp_root,
+            workdir_root=tmp_root / "workdir",
+            traces_dir=tmp_root / "traces",
+            fixtures_dir=Path.cwd() / "fixtures",
+            cache_dir=tmp_root / ".cache",
+            model_name="cassette",
+            fallback_model="cassette",
+            gemini_api_key="",
+            llm_base_url="",
+            llm_api_key="",
+            keenable_api_key="",
+            max_llm_calls=40,
+            max_tool_calls=80,
+            max_runtime_seconds=180,
+            mock_mode=is_mock,
+        )
+        res = run_once(
+            vault_dir,
+            cfg,
+            live_ui=False,
+            enable_http_kill=False,
+            keenable_client=player.keenable(),  # type: ignore[arg-type]
+            scholarly_client=player.scholarly(),
+            llm_router=player.llm(),
+            include_sidecars=any(ev.get("step") == "FIREWALL_SIDECAR" for ev in original_events),
+            record_cassette=False,
+        )
+        reexec_events = load_trace(res.trace_path)
+        reexec_decisions = [ev.get("decision") for ev in reexec_events if ev.get("step") == "DECISION"]
+        print_run_summary(res)
+        matches = orig_decisions == reexec_decisions
+        console.print(
+            f"[bold]Replay Verification:[/bold] "
+            f"{'MATCH' if matches else 'DIVERGED'} "
+            f"(recorded={orig_decisions}, reexecuted={reexec_decisions})"
+        )
+        return 0 if matches else 2
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
     if args.command == "run":
         config = Config.load(force_mock=args.mock)
-        result = run_once(args.vault.resolve(), config, live_ui=not args.quiet)
+        result = run_once(
+            args.vault.resolve(),
+            config,
+            live_ui=not args.quiet,
+            include_sidecars=args.include_sidecars,
+        )
         print_run_summary(result)
         return 0
 
@@ -77,24 +184,28 @@ def main(argv: list[str] | None = None) -> int:
             interval_seconds=args.interval,
             max_cycles=args.max_cycles,
             live_ui=not args.quiet,
+            include_sidecars=args.include_sidecars,
         )
         print_watch_summary(summary)
         return 0
 
     if args.command == "replay":
+        if args.reexecute:
+            return _replay_reexecute(args.trace_file.resolve(), args.vault)
         print(format_trace_timeline(args.trace_file))
         return 0
 
     if args.command == "kill":
-        if args.token:
+        host, port, token = _resolve_kill_target(args.token, args.port, Path.cwd())
+        if token:
             try:
                 resp = httpx.post(
-                    f"http://127.0.0.1:{args.port}/kill",
-                    headers={"X-Kill-Token": args.token},
+                    f"http://{host}:{port}/kill",
+                    headers={"X-Kill-Token": token},
                     timeout=3.0,
                 )
                 if resp.status_code == 200:
-                    print(f"Kill switch triggered via HTTP (127.0.0.1:{args.port}/kill).")
+                    print(f"Kill switch triggered via HTTP ({host}:{port}/kill).")
                     return 0
                 print(f"HTTP kill returned {resp.status_code}; falling back to STOP.flag.")
             except Exception as exc:

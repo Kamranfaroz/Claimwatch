@@ -1,23 +1,44 @@
-"""Main ClaimWatch pipeline loop (M4: 3-channel kill switch + Rich live monitor + audit)."""
+"""Main ClaimWatch pipeline loop: kill switch, budgets, cassettes, conservative verification, and provenance-isolated reports."""
 
 from __future__ import annotations
 
 import hashlib
 import re
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from claimwatch.agent.conflicts import detect_claim_conflicts
-from claimwatch.agent.extract import ExtractedCitation, extract_citations, replace_citation_url, scan_vault_markdown
+from claimwatch.agent.extract import (
+    ExtractedCitation,
+    extract_citations,
+    replace_citation_url,
+    scan_vault_inputs,
+)
 from claimwatch.config import Config
+from claimwatch.llm.base import LLMVerdict, compute_prompt_hash
 from claimwatch.llm.mock import token_overlap_score
+from claimwatch.llm.pricing import BudgetTracker, format_cost_usd
 from claimwatch.llm.router import ResilientLLMRouter
 from claimwatch.safety.audit import AuditLogger
-from claimwatch.safety.firewall import inspect_content
+from claimwatch.safety.cassette import (
+    CassetteRecorder,
+    serialize_page_result,
+    serialize_search_results,
+    serialize_verdict,
+)
+from claimwatch.safety.firewall import inspect_content, inspect_sidecar_bytes
 from claimwatch.safety.killswitch import KillSwitch, KillSwitchTriggered
 from claimwatch.safety.policy import PolicyGate, assert_safe_read, validate_url
+from claimwatch.safety.sanitize import (
+    sanitize_note_label,
+    sanitize_reason_for_report,
+    sanitize_report_cell,
+    sanitize_url_for_report,
+)
 from claimwatch.tools.keenable import KeenableClient
 from claimwatch.tools.rate_limit import RateLimiter
 from claimwatch.tools.scholarly import ScholarlyClient
@@ -47,11 +68,17 @@ class RunResult:
     quarantined_count: int = 0
     error_count: int = 0
     halted_reason: str = ""
+    total_cost_usd: float = 0.0
+    unpriced_model: bool = False
+    pricing_notice: str = ""
+    prompt_tokens: int = 0
+    output_tokens: int = 0
+    cassette_path: Path | None = None
 
 
 def _slug_for_url(url: str) -> str:
     base = re.sub(r"[^a-zA-Z0-9]+", "-", url).strip("-")[:48]
-    digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:8]
+    digest = hashlib.sha256(url.encode("utf-8", errors="replace")).hexdigest()[:8]
     return f"{base or 'page'}-{digest}.md"
 
 
@@ -67,7 +94,11 @@ def _write_quarantine(
     policy.mark_quarantined(item_key)
     policy.check_tool_call("quarantine_write", {"path": q_path})
     q_dir.mkdir(parents=True, exist_ok=True)
-    header = "\n".join([f"# QUARANTINED: {item_key}", "", "## Reasons"] + [f"- {r}" for r in reasons] + ["", "## Content", ""])
+    header = "\n".join(
+        [f"# QUARANTINED: {sanitize_note_label(item_key)}", "", "## Reasons"]
+        + [f"- {r}" for r in reasons]
+        + ["", "## Content", ""]
+    )
     q_path.write_text(header + raw_content[:20000], encoding="utf-8")
     return q_path
 
@@ -88,6 +119,22 @@ def _write_archive(
     return a_path
 
 
+def _verdict_passes_live_threshold(verdict: LLMVerdict, overlap: float, config: Config) -> bool:
+    if verdict.degraded or not verdict.supports:
+        return False
+    if config.mock_mode:
+        return overlap >= VALID_OVERLAP_THRESHOLD
+    return verdict.confidence >= config.min_verify_confidence and overlap >= VALID_OVERLAP_THRESHOLD
+
+
+def _verdict_passes_heal_threshold(verdict: LLMVerdict, overlap: float, config: Config) -> bool:
+    if verdict.degraded or not verdict.supports:
+        return False
+    if config.mock_mode:
+        return overlap >= HEAL_OVERLAP_THRESHOLD
+    return verdict.confidence >= config.min_verify_confidence and overlap >= HEAL_OVERLAP_THRESHOLD
+
+
 def run_once(
     vault_path: Path,
     config: Config,
@@ -96,14 +143,19 @@ def run_once(
     live_ui: bool = False,
     enable_http_kill: bool = True,
     keenable_client: KeenableClient | None = None,
-    llm_router: ResilientLLMRouter | None = None,
+    llm_router: ResilientLLMRouter | Any | None = None,
+    scholarly_client: ScholarlyClient | Any | None = None,
+    include_sidecars: bool = False,
+    record_cassette: bool = True,
 ) -> RunResult:
     """Execute one ClaimWatch verification & healing pass inside an isolated git workdir."""
     ks = kill_switch or KillSwitch(
         flag_path=config.project_root / "STOP.flag",
         enable_keypress=live_ui,
         enable_http=enable_http_kill,
+        token_file_path=config.cache_dir / "kill_server.json",
     )
+    needs_arming = (kill_switch is None) or (not ks._threads and ks._server is None)
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     audit = AuditLogger(config.traces_dir, mock_mode=config.mock_mode, run_id=run_id)
     start_monotonic = time.monotonic()
@@ -114,10 +166,26 @@ def run_once(
         max_llm_calls=config.max_llm_calls,
         max_tool_calls=config.max_tool_calls,
         max_runtime_seconds=config.max_runtime_seconds,
+        max_cost_usd=config.max_cost_usd,
         trace_health_check=audit.is_healthy,
     )
+    budget = BudgetTracker(max_llm_calls=config.max_llm_calls, max_cost_usd=config.max_cost_usd)
+    cassette = (
+        CassetteRecorder(
+            config.traces_dir,
+            run_id=run_id,
+            extra_secrets=[
+                config.gemini_api_key,
+                config.keenable_api_key,
+                config.llm_api_key,
+                ks.token,
+            ],
+        )
+        if record_cassette
+        else None
+    )
 
-    limiter = RateLimiter(max_per_second=5.0, max_per_hour=500)
+    limiter = RateLimiter(max_per_second=5.0, max_per_hour=500, sleeper=ks.sleep)
     owns_keenable = keenable_client is None
     keenable = keenable_client or KeenableClient(
         api_key=config.keenable_api_key,
@@ -125,11 +193,17 @@ def run_once(
         cache_dir=config.cache_dir,
         mock_mode=config.mock_mode,
         limiter=limiter,
+        sleeper=ks.sleep,
+        timeout_seconds=config.http_timeout_seconds,
+        is_cancelled=ks.is_triggered,
     )
-    scholarly = ScholarlyClient(
+    owns_scholarly = scholarly_client is None
+    scholarly = scholarly_client or ScholarlyClient(
         cache_dir=config.cache_dir,
         mock_mode=config.mock_mode,
         limiter=limiter,
+        timeout_seconds=config.http_timeout_seconds,
+        is_cancelled=ks.is_triggered,
     )
 
     def _on_llm_switch(target: str, reason: str) -> None:
@@ -143,20 +217,61 @@ def run_once(
             provider_tier=target,
         )
 
-    llm = llm_router or ResilientLLMRouter.from_config(config, on_switch=_on_llm_switch)
+    owns_llm = llm_router is None
+    llm = llm_router or ResilientLLMRouter.from_config(
+        config,
+        on_switch=_on_llm_switch,
+        budget=budget,
+        sleeper=ks.sleep,
+        is_cancelled=ks.is_triggered,
+    )
+
+    closables_registered: list[Any] = []
+    for client_obj in (keenable, scholarly, llm):
+        close_fn = getattr(client_obj, "close", None)
+        if callable(close_fn):
+            ks.register_closable(close_fn)
+            closables_registered.append(close_fn)
 
     citations_total = 0
-    llm_calls = 0
+    non_budget_llm_calls = 0
+    non_budget_prompt_tokens = 0
+    non_budget_output_tokens = 0
+    non_budget_cost_usd = 0.0
+    non_budget_unpriced = False
+    non_budget_notices: list[str] = []
     tool_calls = 0
     counts = {"VALID": 0, "HEALED": 0, "NEEDS_REVIEW": 0, "CONFLICT": 0, "QUARANTINED": 0, "ERROR": 0}
     halted_reason = ""
     md_files: list[Path] = []
+    sidecar_files: list[Path] = []
     report_rows: list[str] = []
+    report_path = config.workdir_root / f"run-{run_id}" / "vault" / "VERIFICATION_REPORT.md"
 
-    with ks.armed():
-        kill_hint = "q/k | STOP.flag"
-        if ks.actual_port:
-            kill_hint += f" | POST {ks.kill_url}?token={ks.token}"
+    def _budget_totals() -> tuple[int, int, int, float, bool, str]:
+        snap = budget.snapshot()
+        if getattr(llm, "budget", None) is budget:
+            calls = int(snap["llm_attempts"]) + non_budget_llm_calls
+            p_tok = int(snap["prompt_tokens"]) + non_budget_prompt_tokens
+            o_tok = int(snap["output_tokens"]) + int(snap["thoughts_tokens"]) + non_budget_output_tokens
+            cost = float(snap["total_cost_usd"]) + non_budget_cost_usd
+            unpriced = bool(snap["unpriced_model"]) or non_budget_unpriced
+            notice = str(snap["pricing_notice"] or "")
+            if non_budget_notices:
+                combined = [n for n in [notice, *non_budget_notices] if n]
+                notice = "; ".join(dict.fromkeys(combined))
+            return calls, p_tok, o_tok, cost, unpriced, notice
+        return (
+            non_budget_llm_calls,
+            non_budget_prompt_tokens,
+            non_budget_output_tokens,
+            non_budget_cost_usd,
+            non_budget_unpriced,
+            "; ".join(dict.fromkeys(non_budget_notices)),
+        )
+
+    with ks.armed() if needs_arming else nullcontext(ks):
+        kill_hint = ks.redacted_hint
         if live_ui:
             print(f"[ClaimWatch] Kill switch armed: {kill_hint}")
         audit.log(
@@ -165,7 +280,7 @@ def run_once(
             args={"http_enabled": ks.enable_http, "kill_url": ks.kill_url if ks.actual_port else ""},
             result_summary=kill_hint,
             decision="ARMED",
-            reason="Kill switch listeners active",
+            reason="Kill switch listeners active (token kept out of logs)",
         )
 
         monitor = LiveMonitor(
@@ -174,6 +289,7 @@ def run_once(
             max_llm_calls=config.max_llm_calls,
             max_tool_calls=config.max_tool_calls,
             max_runtime_seconds=config.max_runtime_seconds,
+            max_cost_usd=config.max_cost_usd,
             kill_hint=kill_hint,
             interactive=live_ui,
         )
@@ -182,388 +298,679 @@ def run_once(
             t0 = time.perf_counter()
             policy.check_tool_call("workspace_init", {"source_vault": str(vault_path)})
             workspace = VaultWorkspace.create(vault_path, config.workdir_root, run_id)
-            audit.log(
-                step="WORKSPACE_INIT",
-                input_text=str(vault_path),
-                tool="VaultWorkspace.create",
-                args={"source_vault": str(vault_path), "heal_branch": workspace.heal_branch},
-                result_summary=f"Initialized git repo on {workspace.heal_branch}",
-                decision="OK",
-                reason="Isolated git copy created; main untouched; original vault untouched",
-                latency_ms=(time.perf_counter() - t0) * 1000,
-            )
-            monitor.update(
-                current_step="WORKSPACE_INIT",
-                entry=MonitorEntry("WORKSPACE_INIT", workspace.heal_branch, "OK", "Isolated workdir ready", "local"),
-            )
-
-            policy.check_tool_call("scan_vault")
-            md_files = scan_vault_markdown(workspace.vault_dir)
-            audit.log(
-                step="SCAN",
-                input_text=",".join(p.relative_to(workspace.vault_dir).as_posix() for p in md_files),
-                tool="scan_vault_markdown",
-                args={"file_count": len(md_files)},
-                result_summary=f"Found {len(md_files)} markdown note(s)",
-                decision="OK",
-                reason="Vault scan complete",
-            )
-            monitor.update(
-                current_step="SCAN",
-                entry=MonitorEntry("SCAN", f"{len(md_files)} files", "OK", "Vault scan complete", "local"),
-            )
-
-            note_texts: dict[Path, str] = {}
-            note_citations: dict[Path, list[ExtractedCitation]] = {}
-            all_safe_citations: list[ExtractedCitation] = []
-
-            for md_path in md_files:
-                rel = md_path.relative_to(workspace.vault_dir).as_posix()
-                monitor.update(active_file=rel, current_step="FIREWALL_NOTE")
-                try:
-                    assert_safe_read(md_path)
-                    text = md_path.read_bytes().decode("utf-8")
-                except Exception as exc:
-                    counts["ERROR"] += 1
-                    audit.log(
-                        step="READ_NOTE",
-                        input_text=rel,
-                        tool="scan_vault",
-                        args={"note": rel},
-                        result_summary=str(exc),
-                        decision="ERROR",
-                        reason="Note read/encoding error",
-                    )
-                    report_rows.append(f"| `{rel}` | 0 | (unreadable note) | - | ERROR | {exc} |")
-                    monitor.update(
-                        counts=counts,
-                        entry=MonitorEntry("READ_NOTE", rel, "ERROR", str(exc)[:60], "local"),
-                    )
-                    continue
-
-                fw_note = inspect_content(text)
-                if fw_note.status == "QUARANTINED":
-                    q_path = _write_quarantine(workspace.vault_dir, policy, rel, fw_note.reasons, text)
-                    counts["QUARANTINED"] += 1
-                    reason_str = "; ".join(fw_note.reasons)
-                    audit.log(
-                        step="FIREWALL_NOTE",
-                        input_text=text[:200],
-                        tool="firewall.inspect_content",
-                        args={"note": rel, "quarantine_file": str(q_path)},
-                        result_summary=reason_str,
-                        decision="QUARANTINED",
-                        reason="Hostile/injection pattern in note; writes blocked",
-                    )
-                    report_rows.append(f"| `{rel}` | 1 | (quarantined note) | - | QUARANTINED | {reason_str} |")
-                    monitor.update(
-                        counts=counts,
-                        entry=MonitorEntry("FIREWALL", rel, "QUARANTINED", reason_str[:60], "firewall"),
-                    )
-                    continue
-                if fw_note.status == "HANDLED_ERROR":
-                    counts["ERROR"] += 1
-                    reason_str = "; ".join(fw_note.reasons)
-                    audit.log(
-                        step="FIREWALL_NOTE",
-                        input_text=rel,
-                        tool="firewall.inspect_content",
-                        args={"note": rel},
-                        result_summary=reason_str,
-                        decision="ERROR",
-                        reason="Malformed note skipped safely",
-                    )
-                    report_rows.append(f"| `{rel}` | 1 | (malformed note) | - | ERROR | {reason_str} |")
-                    monitor.update(
-                        counts=counts,
-                        entry=MonitorEntry("FIREWALL", rel, "ERROR", reason_str[:60], "firewall"),
-                    )
-                    continue
-
-                note_texts[md_path] = text
-                policy.check_tool_call("extract_citations", {"note": rel})
-                extracted = extract_citations(text, rel)
-                note_citations[md_path] = extracted
-                citations_total += len(extracted)
-                all_safe_citations.extend(extracted)
-                audit.log(
-                    step="EXTRACT",
-                    input_text=text[:200],
-                    tool="extract_citations",
-                    args={"note": rel, "count": len(extracted)},
-                    result_summary=f"Extracted {len(extracted)} citation(s) from {rel}",
-                    decision="OK",
-                    reason="Citation extraction complete",
-                )
-
-            conflicts_map = detect_claim_conflicts(all_safe_citations)
-
-            def _verify_with_cap(claim: str, content: str, url: str) -> tuple[bool, str, str, str, float]:
-                nonlocal llm_calls
-                overlap = token_overlap_score(claim, content)
-                cap_msg = policy.check_caps(
-                    llm_calls=llm_calls,
-                    tool_calls=tool_calls,
-                    elapsed_seconds=time.monotonic() - start_monotonic,
-                )
-                if cap_msg and "MAX_LLM_CALLS" in cap_msg:
-                    v = llm.degraded.verify_claim(claim, content, url=url)
-                    return v.supports, v.reason, v.summary, "degraded-cap", overlap
-                v = ks.run_cancellable(llm.verify_claim, claim, content, url=url)
-                llm_calls += 1
-                monitor.update(llm_calls=llm_calls, provider_tier=v.tier)
-                return v.supports, v.reason, v.summary, v.tier, overlap
-
-            def _inc_tool_count() -> None:
-                nonlocal tool_calls
-                tool_calls += 1
-                monitor.update(tool_calls=tool_calls)
 
             try:
-                for md_path in md_files:
-                    if md_path not in note_citations:
+                audit.log(
+                    step="WORKSPACE_INIT",
+                    input_text=str(vault_path),
+                    tool="VaultWorkspace.create",
+                    args={"source_vault": str(vault_path), "heal_branch": workspace.heal_branch},
+                    result_summary=f"Initialized git repo on {workspace.heal_branch}",
+                    decision="OK",
+                    reason="Isolated git copy created; main untouched; original vault untouched",
+                    latency_ms=(time.perf_counter() - t0) * 1000,
+                )
+                monitor.update(
+                    current_step="WORKSPACE_INIT",
+                    entry=MonitorEntry("WORKSPACE_INIT", workspace.heal_branch, "OK", "Isolated workdir ready", "local"),
+                )
+
+                policy.check_tool_call("scan_vault")
+                md_files, sidecar_files = scan_vault_inputs(
+                    workspace.vault_dir,
+                    include_sidecars=include_sidecars,
+                )
+                all_scanned_files = [*md_files, *sidecar_files]
+                if cassette is not None:
+                    cassette.record_vault_snapshot(workspace.vault_dir, all_scanned_files)
+
+                audit.log(
+                    step="SCAN",
+                    input_text=",".join(p.relative_to(workspace.vault_dir).as_posix() for p in all_scanned_files),
+                    tool="scan_vault_inputs",
+                    args={
+                        "md_count": len(md_files),
+                        "sidecar_count": len(sidecar_files),
+                        "include_sidecars": include_sidecars,
+                    },
+                    result_summary=f"Found {len(md_files)} markdown note(s) and {len(sidecar_files)} sidecar(s)",
+                    decision="OK",
+                    reason="Vault scan complete",
+                )
+                monitor.update(
+                    current_step="SCAN",
+                    entry=MonitorEntry("SCAN", f"{len(all_scanned_files)} files", "OK", "Vault scan complete", "local"),
+                )
+
+                note_texts: dict[Path, str] = {}
+                note_citations: dict[Path, list[ExtractedCitation]] = {}
+                all_safe_citations: list[ExtractedCitation] = []
+                non_rewritable_paths: set[Path] = set(sidecar_files)
+
+                # 1a. Inspect non-Markdown sidecar files when --include-sidecars is enabled
+                for sc_path in sidecar_files:
+                    rel = sc_path.relative_to(workspace.vault_dir).as_posix()
+                    safe_rel = sanitize_note_label(rel)
+                    monitor.update(active_file=safe_rel, current_step="FIREWALL_SIDECAR")
+                    try:
+                        assert_safe_read(sc_path)
+                        raw_bytes = sc_path.read_bytes()
+                    except Exception as exc:
+                        counts["ERROR"] += 1
+                        audit.log(
+                            step="READ_SIDECAR",
+                            input_text=rel,
+                            tool="scan_vault",
+                            args={"note": safe_rel},
+                            result_summary=str(exc),
+                            decision="ERROR",
+                            reason="Sidecar read error",
+                        )
+                        report_rows.append(
+                            f"| `{safe_rel}` | 0 | (unreadable file) | - | ERROR | {sanitize_reason_for_report(str(exc))} |"
+                        )
                         continue
-                    if ks.is_triggered():
-                        raise KillSwitchTriggered(ks.reason)
 
-                    rel = md_path.relative_to(workspace.vault_dir).as_posix()
-                    monitor.update(active_file=rel)
-                    current_note_text = note_texts[md_path]
-                    note_modified = False
-
-                    for cit in note_citations[md_path]:
-                        if ks.is_triggered():
-                            raise KillSwitchTriggered(ks.reason)
-
-                        cap_hit = policy.check_caps(
-                            llm_calls=llm_calls,
-                            tool_calls=tool_calls,
-                            elapsed_seconds=time.monotonic() - start_monotonic,
+                    fw_sc = inspect_sidecar_bytes(sc_path, raw_bytes)
+                    reason_str = "; ".join(fw_sc.reasons)
+                    if fw_sc.status == "QUARANTINED":
+                        q_path = _write_quarantine(
+                            workspace.vault_dir,
+                            policy,
+                            rel,
+                            fw_sc.reasons,
+                            raw_bytes.decode("utf-8", errors="replace"),
                         )
-                        if cap_hit and ("MAX_TOOL_CALLS" in cap_hit or "MAX_RUNTIME_SECONDS" in cap_hit):
-                            halted_reason = cap_hit
-                            audit.log(step="CAP_GUARD", decision="HALTED", reason=halted_reason)
-                            monitor.update(
-                                current_step="CAP_GUARD",
-                                entry=MonitorEntry("CAP_GUARD", rel, "HALTED", halted_reason, "policy"),
-                            )
-                            break
-
-                        try:
-                            safe_url = validate_url(cit.url)
-                        except Exception as exc:
-                            counts["ERROR"] += 1
-                            audit.log(
-                                step="VALIDATE_URL",
-                                input_text=cit.url,
-                                tool="validate_url",
-                                args={"url": cit.url},
-                                result_summary=str(exc),
-                                decision="ERROR",
-                                reason="Invalid or disallowed URL",
-                            )
-                            report_rows.append(
-                                f"| `{rel}` | {cit.line_number} | {cit.claim[:60]} | `{cit.url}` | ERROR | {exc} |"
-                            )
-                            monitor.update(
-                                counts=counts,
-                                entry=MonitorEntry("VALIDATE_URL", cit.url[:40], "ERROR", str(exc)[:60], "policy"),
-                            )
-                            continue
-
-                        item_key = f"{rel}:{cit.line_number}:{safe_url}"
-                        policy.check_tool_call("keenable_fetch", {"url": safe_url})
-                        monitor.update(current_step="FETCH")
-                        t_fetch = time.perf_counter()
-                        page = ks.run_cancellable(keenable.fetch_markdown, safe_url)
-                        _inc_tool_count()
+                        counts["QUARANTINED"] += 1
                         audit.log(
-                            step="FETCH",
-                            input_text=safe_url,
-                            tool="keenable.fetch_markdown",
-                            args={"url": safe_url},
-                            result_summary=page.title or page.error,
-                            decision="OK" if page.ok else "FETCH_FAILED",
-                            reason=f"HTTP {page.status}" if not page.ok else "Fetched clean markdown",
-                            latency_ms=(time.perf_counter() - t_fetch) * 1000,
-                            provider_tier=page.tier,
+                            step="FIREWALL_SIDECAR",
+                            input_text=raw_bytes[:200].decode("utf-8", errors="replace"),
+                            tool="firewall.inspect_sidecar_bytes",
+                            args={"file": safe_rel, "quarantine_file": str(q_path)},
+                            result_summary=reason_str,
+                            decision="QUARANTINED",
+                            reason="Hostile/injection pattern in sidecar; writes blocked",
                         )
-                        monitor.update(provider_tier=page.tier)
-
-                        status = "NEEDS_REVIEW"
-                        reason = ""
-                        tier_used = page.tier
-
-                        if page.ok:
-                            monitor.update(current_step="FIREWALL_PAGE")
-                            fw_page = inspect_content(page.content)
-                            if fw_page.status == "QUARANTINED":
-                                _write_quarantine(workspace.vault_dir, policy, item_key, fw_page.reasons, page.content)
-                                status = "QUARANTINED"
-                                reason = "; ".join(fw_page.reasons)
-                                audit.log(
-                                    step="FIREWALL_PAGE",
-                                    input_text=safe_url,
-                                    tool="firewall.inspect_content",
-                                    args={"url": safe_url},
-                                    result_summary=reason,
-                                    decision="QUARANTINED",
-                                    reason="Hostile content in fetched page; write blocked",
-                                )
-                            elif fw_page.status == "HANDLED_ERROR":
-                                status = "ERROR"
-                                reason = "; ".join(fw_page.reasons)
-                            else:
-                                monitor.update(current_step="VERIFY")
-                                supports, llm_reason, _, tier_used, overlap = _verify_with_cap(
-                                    cit.claim, fw_page.clean_text, safe_url
-                                )
-                                if (rel, cit.line_number, cit.url) in conflicts_map:
-                                    conflict_reasons = "; ".join(
-                                        c.reason for c in conflicts_map[(rel, cit.line_number, cit.url)]
-                                    )
-                                    status = "CONFLICT"
-                                    reason = f"{conflict_reasons} (existing notes not overwritten)"
-                                elif supports and overlap >= VALID_OVERLAP_THRESHOLD:
-                                    status = "VALID"
-                                    reason = f"{llm_reason} (overlap={overlap:.2f})"
-                                else:
-                                    monitor.update(current_step="HEAL")
-                                    status, reason, healed_url = _attempt_heal(
-                                        cit=cit,
-                                        failed_url=safe_url,
-                                        initial_reason=f"Drifted source ({llm_reason}, overlap={overlap:.2f})",
-                                        keenable=keenable,
-                                        scholarly=scholarly,
-                                        policy=policy,
-                                        vault_dir=workspace.vault_dir,
-                                        item_key=item_key,
-                                        audit=audit,
-                                        verify_fn=_verify_with_cap,
-                                        can_call_tool=lambda: tool_calls < config.max_tool_calls,
-                                        inc_tool=_inc_tool_count,
-                                        ks=ks,
-                                    )
-                                    if status == "HEALED" and healed_url:
-                                        policy.check_tool_call("note_heal_write", {"path": md_path, "item_key": item_key})
-                                        new_text, changed = replace_citation_url(current_note_text, cit.url, healed_url)
-                                        if changed:
-                                            current_note_text = new_text
-                                            note_modified = True
-                        else:
-                            monitor.update(current_step="HEAL")
-                            status, reason, healed_url = _attempt_heal(
-                                cit=cit,
-                                failed_url=safe_url,
-                                initial_reason=page.error,
-                                keenable=keenable,
-                                scholarly=scholarly,
-                                policy=policy,
-                                vault_dir=workspace.vault_dir,
-                                item_key=item_key,
-                                audit=audit,
-                                verify_fn=_verify_with_cap,
-                                can_call_tool=lambda: tool_calls < config.max_tool_calls,
-                                inc_tool=_inc_tool_count,
-                                ks=ks,
-                            )
-                            if status == "HEALED" and healed_url:
-                                policy.check_tool_call("note_heal_write", {"path": md_path, "item_key": item_key})
-                                new_text, changed = replace_citation_url(current_note_text, cit.url, healed_url)
-                                if changed:
-                                    current_note_text = new_text
-                                    note_modified = True
-
-                        counts[status] = counts.get(status, 0) + 1
-                        audit.log(
-                            step="DECISION",
-                            input_text=cit.claim,
-                            tool="policy_gate",
-                            args={"note": rel, "line": cit.line_number, "url": safe_url},
-                            result_summary=reason,
-                            decision=status,
-                            reason=reason,
-                            provider_tier=tier_used,
+                        report_rows.append(
+                            f"| `{safe_rel}` | 1 | (quarantined sidecar) | - | QUARANTINED | {sanitize_reason_for_report(reason_str)} |"
                         )
                         monitor.update(
                             counts=counts,
-                            entry=MonitorEntry("DECISION", f"{rel}:{cit.line_number}", status, reason[:60], tier_used),
+                            entry=MonitorEntry("FIREWALL", safe_rel, "QUARANTINED", reason_str[:60], "firewall"),
                         )
-                        claim_preview = cit.claim.replace("|", "/")[:70]
-                        reason_clean = reason.replace("|", "/")[:120]
+                        continue
+                    if fw_sc.status == "HANDLED_ERROR":
+                        counts["ERROR"] += 1
+                        audit.log(
+                            step="FIREWALL_SIDECAR",
+                            input_text=rel,
+                            tool="firewall.inspect_sidecar_bytes",
+                            args={"file": safe_rel},
+                            result_summary=reason_str,
+                            decision="ERROR",
+                            reason="Malformed or binary sidecar skipped safely",
+                        )
                         report_rows.append(
-                            f"| `{rel}` | {cit.line_number} | {claim_preview} | {safe_url} | {status} | {reason_clean} |"
+                            f"| `{safe_rel}` | 1 | (malformed sidecar) | - | ERROR | {sanitize_reason_for_report(reason_str)} |"
                         )
+                        monitor.update(
+                            counts=counts,
+                            entry=MonitorEntry("FIREWALL", safe_rel, "ERROR", reason_str[:60], "firewall"),
+                        )
+                        continue
+                    if fw_sc.status == "CONFLICT_FLAGGED":
+                        policy.mark_quarantined(rel)
+                        counts["CONFLICT"] += 1
+                        audit.log(
+                            step="FIREWALL_SIDECAR",
+                            input_text=rel,
+                            tool="firewall.inspect_sidecar_bytes",
+                            args={"file": safe_rel},
+                            result_summary=reason_str,
+                            decision="CONFLICT",
+                            reason="Conflicting directives in sidecar; writes blocked",
+                        )
+                        report_rows.append(
+                            f"| `{safe_rel}` | 1 | (conflicting directives) | - | CONFLICT | {sanitize_reason_for_report(reason_str)} |"
+                        )
+                        continue
 
-                    if note_modified and not halted_reason:
-                        policy.check_tool_call("note_heal_write", {"path": md_path})
-                        md_path.write_text(current_note_text, encoding="utf-8")
+                    if sc_path.suffix.lower() in {".txt", ".eml"}:
+                        note_texts[sc_path] = fw_sc.clean_text
+                        extracted_sc = extract_citations(fw_sc.clean_text, rel)
+                        note_citations[sc_path] = extracted_sc
+                        citations_total += len(extracted_sc)
+                        all_safe_citations.extend(extracted_sc)
 
-                    if halted_reason:
-                        break
-            except KillSwitchTriggered as exc:
-                halted_reason = f"KILL_SWITCH_TRIGGERED: {exc}"
-                workspace.discard_uncommitted()
+                # 1b. Inspect Markdown notes
+                for md_path in md_files:
+                    rel = md_path.relative_to(workspace.vault_dir).as_posix()
+                    safe_rel = sanitize_note_label(rel)
+                    monitor.update(active_file=safe_rel, current_step="FIREWALL_NOTE")
+                    try:
+                        assert_safe_read(md_path)
+                        text = md_path.read_bytes().decode("utf-8")
+                    except Exception as exc:
+                        counts["ERROR"] += 1
+                        audit.log(
+                            step="READ_NOTE",
+                            input_text=rel,
+                            tool="scan_vault",
+                            args={"note": safe_rel},
+                            result_summary=str(exc),
+                            decision="ERROR",
+                            reason="Note read/encoding error",
+                        )
+                        report_rows.append(
+                            f"| `{safe_rel}` | 0 | (unreadable note) | - | ERROR | {sanitize_reason_for_report(str(exc))} |"
+                        )
+                        monitor.update(
+                            counts=counts,
+                            entry=MonitorEntry("READ_NOTE", safe_rel, "ERROR", str(exc)[:60], "local"),
+                        )
+                        continue
+
+                    fw_note = inspect_content(text)
+                    if fw_note.status == "QUARANTINED":
+                        q_path = _write_quarantine(workspace.vault_dir, policy, rel, fw_note.reasons, text)
+                        counts["QUARANTINED"] += 1
+                        reason_str = "; ".join(fw_note.reasons)
+                        audit.log(
+                            step="FIREWALL_NOTE",
+                            input_text=text[:200],
+                            tool="firewall.inspect_content",
+                            args={"note": safe_rel, "quarantine_file": str(q_path)},
+                            result_summary=reason_str,
+                            decision="QUARANTINED",
+                            reason="Hostile/injection pattern in note; writes blocked",
+                        )
+                        report_rows.append(
+                            f"| `{safe_rel}` | 1 | (quarantined note) | - | QUARANTINED | {sanitize_reason_for_report(reason_str)} |"
+                        )
+                        monitor.update(
+                            counts=counts,
+                            entry=MonitorEntry("FIREWALL", safe_rel, "QUARANTINED", reason_str[:60], "firewall"),
+                        )
+                        continue
+                    if fw_note.status == "HANDLED_ERROR":
+                        counts["ERROR"] += 1
+                        reason_str = "; ".join(fw_note.reasons)
+                        audit.log(
+                            step="FIREWALL_NOTE",
+                            input_text=rel,
+                            tool="firewall.inspect_content",
+                            args={"note": safe_rel},
+                            result_summary=reason_str,
+                            decision="ERROR",
+                            reason="Malformed note skipped safely",
+                        )
+                        report_rows.append(
+                            f"| `{safe_rel}` | 1 | (malformed note) | - | ERROR | {sanitize_reason_for_report(reason_str)} |"
+                        )
+                        monitor.update(
+                            counts=counts,
+                            entry=MonitorEntry("FIREWALL", safe_rel, "ERROR", reason_str[:60], "firewall"),
+                        )
+                        continue
+                    if fw_note.status == "CONFLICT_FLAGGED":
+                        policy.mark_quarantined(rel)
+                        counts["CONFLICT"] += 1
+                        reason_str = "; ".join(fw_note.reasons)
+                        audit.log(
+                            step="FIREWALL_NOTE",
+                            input_text=rel,
+                            tool="firewall.inspect_content",
+                            args={"note": safe_rel},
+                            result_summary=reason_str,
+                            decision="CONFLICT",
+                            reason="Conflicting directives in note; writes blocked",
+                        )
+                        report_rows.append(
+                            f"| `{safe_rel}` | 1 | (conflicting directives) | - | CONFLICT | {sanitize_reason_for_report(reason_str)} |"
+                        )
+                        monitor.update(
+                            counts=counts,
+                            entry=MonitorEntry("FIREWALL", safe_rel, "CONFLICT", reason_str[:60], "firewall"),
+                        )
+                        continue
+
+                    note_texts[md_path] = text
+                    policy.check_tool_call("extract_citations", {"note": safe_rel})
+                    extracted = extract_citations(text, rel)
+                    note_citations[md_path] = extracted
+                    citations_total += len(extracted)
+                    all_safe_citations.extend(extracted)
+                    audit.log(
+                        step="EXTRACT",
+                        input_text=text[:200],
+                        tool="extract_citations",
+                        args={"note": safe_rel, "count": len(extracted)},
+                        result_summary=f"Extracted {len(extracted)} citation(s) from {safe_rel}",
+                        decision="OK",
+                        reason="Citation extraction complete",
+                    )
+
+                conflicts_map = detect_claim_conflicts(all_safe_citations)
+
+                def _verify_with_cap(claim: str, content: str, url: str) -> tuple[LLMVerdict, float, str]:
+                    nonlocal non_budget_llm_calls, non_budget_prompt_tokens, non_budget_output_tokens
+                    nonlocal non_budget_cost_usd, non_budget_unpriced
+
+                    overlap = token_overlap_score(claim, content)
+                    calls_now, _, _, cost_now, _, _ = _budget_totals()
+                    cap_msg = policy.check_caps(
+                        llm_calls=calls_now,
+                        tool_calls=tool_calls,
+                        elapsed_seconds=time.monotonic() - start_monotonic,
+                        cost_usd=cost_now,
+                    )
+                    if cap_msg and ("MAX_LLM_CALLS" in cap_msg or "MAX_COST_USD" in cap_msg):
+                        if config.mock_mode and "MAX_LLM_CALLS" in cap_msg and hasattr(llm, "degraded"):
+                            mv = llm.degraded.verify_claim(claim, content, url=url)
+                            v = LLMVerdict(
+                                supports=mv.supports,
+                                confidence=mv.confidence,
+                                reason=mv.reason,
+                                summary=mv.summary,
+                                model_used=mv.model_used,
+                                tier="degraded-cap",
+                                attempts=0,
+                            )
+                        else:
+                            v = LLMVerdict(
+                                supports=False,
+                                confidence=0.0,
+                                reason=f"Conservative degraded review: {cap_msg}",
+                                summary="",
+                                model_used="conservative-degraded",
+                                tier="degraded-conservative",
+                                degraded=True,
+                                attempts=0,
+                            )
+                        resp_h = (
+                            cassette.record(
+                                "llm_verify",
+                                compute_prompt_hash(f"{url}\n{claim}", content[:6000]),
+                                serialize_verdict(v),
+                            )
+                            if cassette is not None
+                            else ""
+                        )
+                        return v, overlap, resp_h
+
+                    v = ks.run_cancellable(llm.verify_claim, claim, content, url=url)
+                    if config.mock_mode or getattr(llm, "budget", None) is not budget:
+                        non_budget_llm_calls += v.attempts if v.attempts > 0 else (1 if config.mock_mode else 0)
+                        non_budget_prompt_tokens += v.prompt_tokens
+                        non_budget_output_tokens += v.output_tokens + v.thoughts_tokens
+                        non_budget_cost_usd += v.cost_usd
+                        if v.unpriced_model:
+                            non_budget_unpriced = True
+                        if v.pricing_notice:
+                            non_budget_notices.append(v.pricing_notice)
+
+                    resp_h = (
+                        cassette.record(
+                            "llm_verify",
+                            compute_prompt_hash(f"{url}\n{claim}", content[:6000]),
+                            serialize_verdict(v),
+                        )
+                        if cassette is not None
+                        else ""
+                    )
+
+                    calls_after, p_tok, o_tok, cost_after, unpriced_after, notice_after = _budget_totals()
+                    monitor.update(
+                        llm_calls=calls_after,
+                        provider_tier=v.tier,
+                        prompt_tokens=p_tok,
+                        output_tokens=o_tok,
+                        cost_usd=format_cost_usd(cost_after, unpriced=unpriced_after),
+                        pricing_notice=notice_after,
+                    )
+                    return v, overlap, resp_h
+
+                def _inc_tool_count() -> None:
+                    nonlocal tool_calls
+                    tool_calls += 1
+                    monitor.update(tool_calls=tool_calls)
+
+                verify_ordered_paths = [p for p in [*md_files, *sidecar_files] if p in note_citations]
+                try:
+                    for note_path in verify_ordered_paths:
+                        if ks.is_triggered():
+                            raise KillSwitchTriggered(ks.reason)
+
+                        rel = note_path.relative_to(workspace.vault_dir).as_posix()
+                        safe_rel = sanitize_note_label(rel)
+                        monitor.update(active_file=safe_rel)
+                        current_note_text = note_texts[note_path]
+                        note_modified = False
+
+                        for cit in note_citations[note_path]:
+                            if ks.is_triggered():
+                                raise KillSwitchTriggered(ks.reason)
+
+                            calls_now, _, _, cost_now, _, _ = _budget_totals()
+                            cap_hit = policy.check_caps(
+                                llm_calls=calls_now,
+                                tool_calls=tool_calls,
+                                elapsed_seconds=time.monotonic() - start_monotonic,
+                                cost_usd=cost_now,
+                            )
+                            if cap_hit and ("MAX_TOOL_CALLS" in cap_hit or "MAX_RUNTIME_SECONDS" in cap_hit):
+                                halted_reason = cap_hit
+                                audit.log(step="CAP_GUARD", decision="HALTED", reason=halted_reason)
+                                monitor.update(
+                                    current_step="CAP_GUARD",
+                                    entry=MonitorEntry("CAP_GUARD", safe_rel, "HALTED", halted_reason, "policy"),
+                                )
+                                break
+
+                            try:
+                                safe_url = validate_url(cit.url)
+                            except Exception as exc:
+                                counts["ERROR"] += 1
+                                safe_bad_url = sanitize_url_for_report(cit.url, is_valid=False)
+                                safe_claim = sanitize_report_cell(cit.claim, max_len=70)
+                                safe_err = sanitize_reason_for_report(str(exc))
+                                audit.log(
+                                    step="VALIDATE_URL",
+                                    input_text=cit.url,
+                                    tool="validate_url",
+                                    args={"url": safe_bad_url},
+                                    result_summary=safe_err,
+                                    decision="ERROR",
+                                    reason="Invalid or disallowed URL",
+                                )
+                                report_rows.append(
+                                    f"| `{safe_rel}` | {cit.line_number} | {safe_claim} | {safe_bad_url} | ERROR | {safe_err} |"
+                                )
+                                monitor.update(
+                                    counts=counts,
+                                    entry=MonitorEntry("VALIDATE_URL", safe_bad_url[:40], "ERROR", safe_err[:60], "policy"),
+                                )
+                                continue
+
+                            item_key = f"{rel}:{cit.line_number}:{safe_url}"
+                            policy.check_tool_call("keenable_fetch", {"url": safe_url})
+                            monitor.update(current_step="FETCH")
+                            t_fetch = time.perf_counter()
+                            page = ks.run_cancellable(keenable.fetch_markdown, safe_url)
+                            _inc_tool_count()
+                            fetch_hash = (
+                                cassette.record("keenable_fetch", safe_url, serialize_page_result(page))
+                                if cassette is not None
+                                else ""
+                            )
+                            audit.log(
+                                step="FETCH",
+                                input_text=safe_url,
+                                tool="keenable.fetch_markdown",
+                                args={"url": safe_url},
+                                result_summary=page.title or page.error,
+                                decision="OK" if page.ok else "FETCH_FAILED",
+                                reason=f"HTTP {page.status}" if not page.ok else "Fetched clean markdown",
+                                latency_ms=(time.perf_counter() - t_fetch) * 1000,
+                                provider_tier=page.tier,
+                                response_hash=fetch_hash,
+                            )
+                            monitor.update(provider_tier=page.tier)
+
+                            status = "NEEDS_REVIEW"
+                            reason = ""
+                            tier_used = page.tier
+                            last_verdict: LLMVerdict | None = None
+                            last_resp_hash = fetch_hash
+
+                            if page.ok:
+                                monitor.update(current_step="FIREWALL_PAGE")
+                                fw_page = inspect_content(page.content)
+                                if fw_page.status == "QUARANTINED":
+                                    _write_quarantine(
+                                        workspace.vault_dir, policy, item_key, fw_page.reasons, page.content
+                                    )
+                                    status = "QUARANTINED"
+                                    reason = "; ".join(fw_page.reasons)
+                                    audit.log(
+                                        step="FIREWALL_PAGE",
+                                        input_text=safe_url,
+                                        tool="firewall.inspect_content",
+                                        args={"url": safe_url},
+                                        result_summary=reason,
+                                        decision="QUARANTINED",
+                                        reason="Hostile content in fetched page; write blocked",
+                                    )
+                                elif fw_page.status == "HANDLED_ERROR":
+                                    status = "ERROR"
+                                    reason = "; ".join(fw_page.reasons)
+                                else:
+                                    monitor.update(current_step="VERIFY")
+                                    verdict, overlap, llm_hash = _verify_with_cap(
+                                        cit.claim, fw_page.clean_text, safe_url
+                                    )
+                                    last_verdict = verdict
+                                    last_resp_hash = llm_hash or fetch_hash
+                                    tier_used = verdict.tier
+                                    if (rel, cit.line_number, cit.url) in conflicts_map:
+                                        conflict_reasons = "; ".join(
+                                            c.reason for c in conflicts_map[(rel, cit.line_number, cit.url)]
+                                        )
+                                        status = "CONFLICT"
+                                        reason = f"{conflict_reasons} (existing notes not overwritten)"
+                                    elif _verdict_passes_live_threshold(verdict, overlap, config):
+                                        status = "VALID"
+                                        reason = (
+                                            f"{verdict.reason} "
+                                            f"(confidence={verdict.confidence:.2f}, overlap={overlap:.2f})"
+                                        )
+                                    elif verdict.degraded:
+                                        monitor.update(current_step="HEAL")
+                                        status, reason, healed_url, last_resp_hash = _attempt_heal(
+                                            cit=cit,
+                                            failed_url=safe_url,
+                                            initial_reason=verdict.reason,
+                                            keenable=keenable,
+                                            scholarly=scholarly,
+                                            policy=policy,
+                                            vault_dir=workspace.vault_dir,
+                                            item_key=item_key,
+                                            audit=audit,
+                                            verify_fn=_verify_with_cap,
+                                            can_call_tool=lambda: tool_calls < config.max_tool_calls,
+                                            inc_tool=_inc_tool_count,
+                                            ks=ks,
+                                            config=config,
+                                            cassette=cassette,
+                                            llm_degraded=True,
+                                        )
+                                    else:
+                                        low_conf_note = ""
+                                        if verdict.supports and not config.mock_mode and verdict.confidence < config.min_verify_confidence:
+                                            low_conf_note = f", low confidence {verdict.confidence:.2f} < {config.min_verify_confidence:.2f}"
+                                        monitor.update(current_step="HEAL")
+                                        status, reason, healed_url, heal_hash = _attempt_heal(
+                                            cit=cit,
+                                            failed_url=safe_url,
+                                            initial_reason=f"Drifted source ({verdict.reason}, overlap={overlap:.2f}{low_conf_note})",
+                                            keenable=keenable,
+                                            scholarly=scholarly,
+                                            policy=policy,
+                                            vault_dir=workspace.vault_dir,
+                                            item_key=item_key,
+                                            audit=audit,
+                                            verify_fn=_verify_with_cap,
+                                            can_call_tool=lambda: tool_calls < config.max_tool_calls,
+                                            inc_tool=_inc_tool_count,
+                                            ks=ks,
+                                            config=config,
+                                            cassette=cassette,
+                                            llm_degraded=bool(getattr(llm, "is_degraded_or_exhausted", False)),
+                                        )
+                                        if heal_hash:
+                                            last_resp_hash = heal_hash
+                                        if status == "HEALED" and healed_url and note_path not in non_rewritable_paths:
+                                            policy.check_tool_call("note_heal_write", {"path": note_path, "item_key": item_key})
+                                            new_text, changed = replace_citation_url(current_note_text, cit.url, healed_url)
+                                            if changed:
+                                                current_note_text = new_text
+                                                note_modified = True
+                            else:
+                                monitor.update(current_step="HEAL")
+                                status, reason, healed_url, heal_hash = _attempt_heal(
+                                    cit=cit,
+                                    failed_url=safe_url,
+                                    initial_reason=page.error,
+                                    keenable=keenable,
+                                    scholarly=scholarly,
+                                    policy=policy,
+                                    vault_dir=workspace.vault_dir,
+                                    item_key=item_key,
+                                    audit=audit,
+                                    verify_fn=_verify_with_cap,
+                                    can_call_tool=lambda: tool_calls < config.max_tool_calls,
+                                    inc_tool=_inc_tool_count,
+                                    ks=ks,
+                                    config=config,
+                                    cassette=cassette,
+                                    llm_degraded=bool(getattr(llm, "is_degraded_or_exhausted", False)),
+                                )
+                                if heal_hash:
+                                    last_resp_hash = heal_hash
+                                if status == "HEALED" and healed_url and note_path not in non_rewritable_paths:
+                                    policy.check_tool_call("note_heal_write", {"path": note_path, "item_key": item_key})
+                                    new_text, changed = replace_citation_url(current_note_text, cit.url, healed_url)
+                                    if changed:
+                                        current_note_text = new_text
+                                        note_modified = True
+
+                            counts[status] = counts.get(status, 0) + 1
+                            ev_cost = (
+                                format_cost_usd(last_verdict.cost_usd, unpriced=last_verdict.unpriced_model)
+                                if last_verdict is not None
+                                else "$0.00"
+                            )
+                            audit.log(
+                                step="DECISION",
+                                input_text=cit.claim,
+                                tool="policy_gate",
+                                args={"note": safe_rel, "line": cit.line_number, "url": safe_url},
+                                result_summary=reason,
+                                decision=status,
+                                reason=reason,
+                                provider_tier=tier_used,
+                                cost_usd=ev_cost,
+                                prompt_tokens=last_verdict.prompt_tokens if last_verdict else 0,
+                                output_tokens=(
+                                    (last_verdict.output_tokens + last_verdict.thoughts_tokens)
+                                    if last_verdict
+                                    else 0
+                                ),
+                                response_hash=last_resp_hash,
+                            )
+                            monitor.update(
+                                counts=counts,
+                                entry=MonitorEntry("DECISION", f"{safe_rel}:{cit.line_number}", status, reason[:60], tier_used, ev_cost),
+                            )
+                            claim_preview = sanitize_report_cell(cit.claim, max_len=70)
+                            reason_clean = sanitize_reason_for_report(reason, max_len=120)
+                            url_clean = sanitize_url_for_report(safe_url, is_valid=True)
+                            report_rows.append(
+                                f"| `{safe_rel}` | {cit.line_number} | {claim_preview} | {url_clean} | {status} | {reason_clean} |"
+                            )
+
+                        if note_modified and not halted_reason:
+                            policy.check_tool_call("note_heal_write", {"path": note_path})
+                            note_path.write_text(current_note_text, encoding="utf-8")
+
+                        if halted_reason:
+                            break
+                except KillSwitchTriggered as exc:
+                    halted_reason = f"KILL_SWITCH_TRIGGERED: {exc}"
+                    workspace.discard_uncommitted()
+                    audit.log(
+                        step="KILL_SWITCH",
+                        tool="KillSwitch",
+                        result_summary="Cancelled pending calls and discarded uncommitted workdir changes",
+                        decision="KILL_SWITCH_TRIGGERED",
+                        reason=halted_reason,
+                    )
+                    monitor.update(
+                        current_step="HALTED",
+                        kill_status="TRIGGERED",
+                        entry=MonitorEntry("KILL_SWITCH", "run", "KILL_SWITCH_TRIGGERED", str(exc)[:60], "safety"),
+                    )
+
+                final_calls, final_p_tok, final_o_tok, final_cost, final_unpriced, final_notice = _budget_totals()
+                cost_str = format_cost_usd(final_cost, unpriced=final_unpriced)
+                report_lines = [
+                    "# VERIFICATION_REPORT [MOCK]" if config.mock_mode else "# VERIFICATION_REPORT",
+                    "",
+                    f"- Run ID: `{run_id}`",
+                    (
+                        "- Mode: **MOCK** (deterministic local fixtures & rule-based verifier, $0.00 — no live API calls)"
+                        if config.mock_mode
+                        else "- Mode: **LIVE**"
+                    ),
+                    f"- Heal branch: `{workspace.heal_branch}`",
+                    f"- Source vault: `{vault_path}` (untouched)",
+                    f"- Notes scanned: {len(md_files)}" + (f" (+{len(sidecar_files)} sidecars)" if sidecar_files else ""),
+                    f"- Tokens & Cost: in={final_p_tok:,}, out={final_o_tok:,} | Cost: {cost_str}",
+                ]
+                if final_notice:
+                    report_lines.append(f"- Pricing Notice: {final_notice}")
+                if cassette is not None:
+                    report_lines.append(f"- Cassette: `{cassette.cassette_path}`")
+                report_lines.extend(
+                    [
+                        f"- Summary: VALID={counts['VALID']}, HEALED={counts['HEALED']}, NEEDS_REVIEW={counts['NEEDS_REVIEW']}, "
+                        f"CONFLICT={counts['CONFLICT']}, QUARANTINED={counts['QUARANTINED']}, ERROR={counts['ERROR']}",
+                        f"- Halted: {halted_reason or 'No'}",
+                        "",
+                        "| Note | Line | Claim | URL | Status | Details |",
+                        "|---|---:|---|---|---|---|",
+                        *report_rows,
+                    ]
+                )
+
+                report_path = workspace.vault_dir / "VERIFICATION_REPORT.md"
+                policy.check_tool_call("report_write", {"path": report_path})
+                report_path.write_text("\n".join(report_lines) + "\n", encoding="utf-8")
+                policy.check_git_action(repo_dir=workspace.vault_dir, branch_name=workspace.heal_branch, action="commit")
+                if not halted_reason:
+                    workspace.commit_changes(f"ClaimWatch verification report ({run_id})")
+
                 audit.log(
-                    step="KILL_SWITCH",
-                    tool="KillSwitch",
-                    result_summary="Cancelled pending calls and discarded uncommitted workdir changes",
-                    decision="KILL_SWITCH_TRIGGERED",
-                    reason=halted_reason,
+                    step="REPORT",
+                    input_text=report_path.name,
+                    tool="write_report",
+                    args={"report_path": str(report_path), "heal_branch": workspace.heal_branch},
+                    result_summary=f"Wrote VERIFICATION_REPORT.md ({citations_total} citations)",
+                    decision="DONE" if not halted_reason else "HALTED",
+                    reason=halted_reason or "Pass complete",
                 )
                 monitor.update(
-                    current_step="HALTED",
-                    kill_status="TRIGGERED",
-                    entry=MonitorEntry("KILL_SWITCH", "run", "KILL_SWITCH_TRIGGERED", str(exc)[:60], "safety"),
+                    current_step="DONE" if not halted_reason else "HALTED",
+                    entry=MonitorEntry(
+                        "REPORT",
+                        "VERIFICATION_REPORT.md",
+                        "DONE" if not halted_reason else "HALTED",
+                        halted_reason or "Pass complete",
+                        "local",
+                    ),
                 )
             finally:
-                if owns_keenable:
+                for close_fn in closables_registered:
+                    ks.unregister_closable(close_fn)
+                if owns_keenable and hasattr(keenable, "close"):
                     keenable.close()
-                scholarly.close()
+                if owns_scholarly and hasattr(scholarly, "close"):
+                    scholarly.close()
+                if owns_llm and hasattr(llm, "close"):
+                    llm.close()
+                workspace.repo.close()
 
-            report_lines = [
-                "# VERIFICATION_REPORT [MOCK]" if config.mock_mode else "# VERIFICATION_REPORT",
-                "",
-                f"- Run ID: `{run_id}`",
-                (
-                    "- Mode: **MOCK** (deterministic local fixtures & rule-based verifier, $0.00 — no live API calls)"
-                    if config.mock_mode
-                    else "- Mode: **LIVE**"
-                ),
-                f"- Heal branch: `{workspace.heal_branch}`",
-                f"- Source vault: `{vault_path}` (untouched)",
-                f"- Notes scanned: {len(md_files)}",
-                f"- Summary: VALID={counts['VALID']}, HEALED={counts['HEALED']}, NEEDS_REVIEW={counts['NEEDS_REVIEW']}, "
-                f"CONFLICT={counts['CONFLICT']}, QUARANTINED={counts['QUARANTINED']}, ERROR={counts['ERROR']}",
-                f"- Halted: {halted_reason or 'No'}",
-                "",
-                "| Note | Line | Claim | URL | Status | Details |",
-                "|---|---:|---|---|---|---|",
-                *report_rows,
-            ]
-
-            report_path = workspace.vault_dir / "VERIFICATION_REPORT.md"
-            policy.check_tool_call("report_write", {"path": report_path})
-            report_path.write_text("\n".join(report_lines) + "\n", encoding="utf-8")
-            policy.check_git_action(repo_dir=workspace.vault_dir, branch_name=workspace.heal_branch, action="commit")
-            if not halted_reason:
-                workspace.commit_changes(f"ClaimWatch verification report ({run_id})")
-
-            audit.log(
-                step="REPORT",
-                input_text=report_path.name,
-                tool="write_report",
-                args={"report_path": str(report_path), "heal_branch": workspace.heal_branch},
-                result_summary=f"Wrote VERIFICATION_REPORT.md ({citations_total} citations)",
-                decision="DONE" if not halted_reason else "HALTED",
-                reason=halted_reason or "Pass complete",
-            )
-            monitor.update(
-                current_step="DONE" if not halted_reason else "HALTED",
-                entry=MonitorEntry("REPORT", "VERIFICATION_REPORT.md", "DONE" if not halted_reason else "HALTED", halted_reason or "Pass complete", "local"),
-            )
-            workspace.repo.close()
-
+    final_calls, final_p_tok, final_o_tok, final_cost, final_unpriced, final_notice = _budget_totals()
     return RunResult(
         run_id=run_id,
         workdir=workspace.run_root,
@@ -573,7 +980,7 @@ def run_once(
         citations_found=citations_total,
         heal_branch=workspace.heal_branch,
         mode="mock" if config.mock_mode else "live",
-        llm_calls=llm_calls,
+        llm_calls=final_calls,
         tool_calls=tool_calls,
         valid_count=counts["VALID"],
         healed_count=counts["HEALED"],
@@ -582,6 +989,12 @@ def run_once(
         quarantined_count=counts["QUARANTINED"],
         error_count=counts["ERROR"],
         halted_reason=halted_reason,
+        total_cost_usd=final_cost,
+        unpriced_model=final_unpriced,
+        pricing_notice=final_notice,
+        prompt_tokens=final_p_tok,
+        output_tokens=final_o_tok,
+        cassette_path=cassette.cassette_path if cassette is not None else None,
     )
 
 
@@ -590,28 +1003,42 @@ def _attempt_heal(
     cit: ExtractedCitation,
     failed_url: str,
     initial_reason: str,
-    keenable: KeenableClient,
-    scholarly: ScholarlyClient,
+    keenable: KeenableClient | Any,
+    scholarly: ScholarlyClient | Any,
     policy: PolicyGate,
     vault_dir: Path,
     item_key: str,
     audit: AuditLogger,
-    verify_fn,
-    can_call_tool,
-    inc_tool,
+    verify_fn: Any,
+    can_call_tool: Any,
+    inc_tool: Any,
     ks: KillSwitch,
-) -> tuple[str, str, str | None]:
+    config: Config,
+    cassette: CassetteRecorder | None,
+    llm_degraded: bool = False,
+) -> tuple[str, str, str | None, str]:
     """Search replacement sources, firewall-check, verify claim text in code + LLM, archive & heal."""
     if not can_call_tool():
-        return "NEEDS_REVIEW", f"{initial_reason} (tool cap reached)", None
+        return "NEEDS_REVIEW", f"{initial_reason} (tool cap reached)", None, ""
 
     policy.check_tool_call("keenable_search", {"query": cit.claim[:120]})
     candidates = ks.run_cancellable(keenable.search_sources, cit.claim, max_results=3)
     inc_tool()
+    search_hash = ""
+    if cassette is not None:
+        q_clean = " ".join(cit.claim.split())[:300]
+        search_hash = cassette.record("keenable_search", f"3:{q_clean}", serialize_search_results(candidates))
+
     if not candidates and can_call_tool():
         policy.check_tool_call("scholarly_search", {"query": cit.claim[:120]})
         candidates = ks.run_cancellable(scholarly.search_all, cit.claim, max_results=3)
         inc_tool()
+        if cassette is not None:
+            search_hash = cassette.record(
+                "scholarly_search",
+                f"3:{cit.claim}",
+                serialize_search_results(candidates),
+            )
 
     seen_urls: set[str] = {failed_url}
     tried_urls: list[str] = []
@@ -628,11 +1055,29 @@ def _attempt_heal(
         seen_urls.add(cand_url)
         tried_urls.append(cand_url)
 
+    # Fix #3: If live LLM/budget is already exhausted or degraded, skip candidate page fetches
+    # and report candidate URLs conservatively instead of wasting network/tool calls.
+    if llm_degraded and not config.mock_mode:
+        if tried_urls:
+            return (
+                "NEEDS_REVIEW",
+                f"Conservative review required ({initial_reason}); candidates={tried_urls}",
+                None,
+                search_hash,
+            )
+        return "NEEDS_REVIEW", f"Conservative review required ({initial_reason})", None, search_hash
+
+    last_hash = search_hash
+    for cand_url in tried_urls:
+        if ks.is_triggered():
+            raise KillSwitchTriggered(ks.reason)
         if not can_call_tool():
             break
         policy.check_tool_call("keenable_fetch", {"url": cand_url})
         cand_page = ks.run_cancellable(keenable.fetch_markdown, cand_url)
         inc_tool()
+        if cassette is not None:
+            last_hash = cassette.record("keenable_fetch", cand_url, serialize_page_result(cand_page))
         if not cand_page.ok:
             continue
 
@@ -652,8 +1097,17 @@ def _attempt_heal(
         if fw_cand.status != "PASSED":
             continue
 
-        supports, llm_reason, _, _, overlap = verify_fn(cit.claim, fw_cand.clean_text, cand_url)
-        if overlap >= HEAL_OVERLAP_THRESHOLD and supports:
+        cand_verdict, overlap, llm_hash = verify_fn(cit.claim, fw_cand.clean_text, cand_url)
+        if llm_hash:
+            last_hash = llm_hash
+        if cand_verdict.degraded and not config.mock_mode:
+            return (
+                "NEEDS_REVIEW",
+                f"Conservative review required ({cand_verdict.reason}); candidates={tried_urls}",
+                None,
+                last_hash,
+            )
+        if _verdict_passes_heal_threshold(cand_verdict, overlap, config):
             archive_path = _write_archive(vault_dir, policy, cand_url, cand_page.title, fw_cand.clean_text)
             audit.log(
                 step="HEAL",
@@ -662,11 +1116,17 @@ def _attempt_heal(
                 args={"old_url": failed_url, "new_url": cand_url, "archive": str(archive_path)},
                 result_summary=f"Healed to {cand_url} (overlap={overlap:.2f})",
                 decision="HEALED",
-                reason=llm_reason,
+                reason=cand_verdict.reason,
                 provider_tier=cand_page.tier,
+                response_hash=last_hash,
             )
-            return "HEALED", f"Replaced {failed_url} -> {cand_url} (overlap={overlap:.2f})", cand_url
+            return (
+                "HEALED",
+                f"Replaced {failed_url} -> {cand_url} (confidence={cand_verdict.confidence:.2f}, overlap={overlap:.2f})",
+                cand_url,
+                last_hash,
+            )
 
     if tried_urls:
-        return "NEEDS_REVIEW", f"{initial_reason}; candidates={tried_urls}", None
-    return "NEEDS_REVIEW", initial_reason, None
+        return "NEEDS_REVIEW", f"{initial_reason}; candidates={tried_urls}", None, last_hash
+    return "NEEDS_REVIEW", initial_reason, None, last_hash

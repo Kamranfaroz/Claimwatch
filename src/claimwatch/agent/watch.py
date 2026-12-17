@@ -1,4 +1,4 @@
-"""Vault watcher: polls Markdown files for additions/changes or runs on an interval."""
+"""Vault watcher: polls Markdown (and optional sidecar) files for additions/changes or runs on an interval."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from claimwatch.agent.extract import scan_vault_markdown
+from claimwatch.agent.extract import scan_vault_inputs
 from claimwatch.agent.loop import RunResult, run_once
 from claimwatch.config import Config
 from claimwatch.safety.killswitch import KillSwitch
@@ -21,12 +21,13 @@ class WatchSummary:
     stopped_reason: str
 
 
-def snapshot_vault_hashes(vault_path: Path) -> dict[str, str]:
-    """Compute a deterministic hash map of all Markdown notes in vault_path."""
+def snapshot_vault_hashes(vault_path: Path, *, include_sidecars: bool = False) -> dict[str, str]:
+    """Compute a deterministic hash map of all watched files in vault_path."""
+    md_files, sidecars = scan_vault_inputs(vault_path, include_sidecars=include_sidecars)
     state: dict[str, str] = {}
-    for md in scan_vault_markdown(vault_path):
-        rel = md.relative_to(vault_path).as_posix()
-        digest = hashlib.sha256(md.read_bytes()).hexdigest()
+    for path in [*md_files, *sidecars]:
+        rel = path.relative_to(vault_path).as_posix()
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
         state[rel] = digest
     return state
 
@@ -40,10 +41,11 @@ def watch_vault(
     poll_step_seconds: float = 0.25,
     live_ui: bool = False,
     enable_http_kill: bool = True,
+    include_sidecars: bool = False,
     on_cycle_start: Callable[[int], None] | None = None,
     on_cycle_end: Callable[[int, RunResult], None] | None = None,
 ) -> WatchSummary:
-    """Watch vault_path for .md changes or interval ticks, running ClaimWatch passes unattended."""
+    """Watch vault_path for changes or interval ticks, running ClaimWatch passes unattended."""
     if not vault_path.is_dir():
         raise FileNotFoundError(f"Vault directory not found: {vault_path}")
 
@@ -51,6 +53,7 @@ def watch_vault(
         flag_path=config.project_root / "STOP.flag",
         enable_keypress=live_ui,
         enable_http=enable_http_kill,
+        token_file_path=config.cache_dir / "kill_server.json",
     )
     results: list[RunResult] = []
     last_snapshot: dict[str, str] | None = None
@@ -67,7 +70,7 @@ def watch_vault(
                 stopped_reason = f"Completed {cycles} cycle(s)"
                 break
 
-            current_snapshot = snapshot_vault_hashes(vault_path)
+            current_snapshot = snapshot_vault_hashes(vault_path, include_sidecars=include_sidecars)
             now = time.monotonic()
             changed = last_snapshot is None or current_snapshot != last_snapshot
             interval_due = (now - last_run_at) >= max(1, interval_seconds)
@@ -82,9 +85,10 @@ def watch_vault(
                     kill_switch=ks,
                     live_ui=live_ui,
                     enable_http_kill=False,  # Outer watch owns the KillSwitch
+                    include_sidecars=include_sidecars,
                 )
                 results.append(res)
-                last_snapshot = snapshot_vault_hashes(vault_path)
+                last_snapshot = snapshot_vault_hashes(vault_path, include_sidecars=include_sidecars)
                 last_run_at = time.monotonic()
                 if on_cycle_end:
                     on_cycle_end(cycles, res)
@@ -95,6 +99,6 @@ def watch_vault(
                     stopped_reason = f"Completed {cycles} cycle(s)"
                     break
 
-            time.sleep(poll_step_seconds)
+            ks._event.wait(timeout=poll_step_seconds)
 
     return WatchSummary(passes_completed=cycles, results=results, stopped_reason=stopped_reason)

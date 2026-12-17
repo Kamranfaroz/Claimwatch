@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 from collections import Counter
 from dataclasses import asdict, dataclass
@@ -48,13 +49,37 @@ def _compute_event_hash(prev_hash: str, body: dict[str, Any]) -> str:
     return hashlib.sha256(prev_hash.encode("ascii") + b"|" + canonical).hexdigest()
 
 
+_CRITICAL_FSYNC_STEPS: frozenset[str] = frozenset(
+    {
+        "KILL_SWITCH_ARMED",
+        "KILL_SWITCH",
+        "TRIPWIRE",
+        "CAP_GUARD",
+        "FIREWALL_NOTE",
+        "FIREWALL_SIDECAR",
+        "FIREWALL_PAGE",
+        "FIREWALL_CANDIDATE",
+        "HEAL",
+        "REPORT",
+    }
+)
+
+
 class AuditLogger:
     """Thread-safe hash-chained JSONL event writer for traces/live-*.jsonl or traces/mock-*.jsonl."""
 
-    def __init__(self, traces_dir: Path, *, mock_mode: bool, run_id: str) -> None:
+    def __init__(
+        self,
+        traces_dir: Path,
+        *,
+        mock_mode: bool,
+        run_id: str,
+        fsync_mode: str = "always",
+    ) -> None:
         self.traces_dir = traces_dir
         self.mock_mode = mock_mode
         self.run_id = run_id
+        self.fsync_mode = fsync_mode if fsync_mode in {"always", "critical"} else "always"
         prefix = "mock" if mock_mode else "live"
         self.trace_path = self.traces_dir / f"{prefix}-{run_id}.jsonl"
         self.traces_dir.mkdir(parents=True, exist_ok=True)
@@ -109,6 +134,11 @@ class AuditLogger:
             try:
                 with self.trace_path.open("a", encoding="utf-8") as fh:
                     fh.write(json.dumps(asdict(event), ensure_ascii=False) + "\n")
+                    fh.flush()
+                    if self.fsync_mode == "always" or (
+                        self.fsync_mode == "critical" and step in _CRITICAL_FSYNC_STEPS
+                    ):
+                        os.fsync(fh.fileno())
                 self._head_hash = event_hash
             except OSError:
                 self._healthy = False

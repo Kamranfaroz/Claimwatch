@@ -13,6 +13,7 @@ import httpx
 
 from claimwatch.safety.killswitch import KillSwitchTriggered
 from claimwatch.safety.policy import validate_url
+from claimwatch.safety.tripwires import SecretHostBindingGuard, build_secret_guard
 from claimwatch.tools.rate_limit import (
     DiskWebCache,
     RateLimiter,
@@ -61,6 +62,7 @@ class KeenableClient:
         timeout_seconds: float = 20.0,
         is_cancelled: Callable[[], bool] | None = None,
         base_url: str | None = None,
+        secret_guard: SecretHostBindingGuard | None = None,
     ) -> None:
         self.api_key = api_key.strip()
         self.fixtures_dir = fixtures_dir
@@ -75,6 +77,8 @@ class KeenableClient:
         self._sleeper = sleeper or time.sleep
         self._is_cancelled = is_cancelled
         self.max_retries = max_retries
+        guard = secret_guard or build_secret_guard(keenable_api_key=self.api_key, keenable_base_url=self.base_url)
+        guard.attach_to_httpx(self._http)
 
     def close(self) -> None:
         if self._owns_http:

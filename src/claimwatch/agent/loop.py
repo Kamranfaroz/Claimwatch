@@ -40,6 +40,7 @@ from claimwatch.safety.sanitize import (
     sanitize_report_cell,
     sanitize_url_for_report,
 )
+from claimwatch.safety.tripwires import SecretExfilError, TripwireMonitor, build_secret_guard
 from claimwatch.tools.keenable import KeenableClient
 from claimwatch.tools.rate_limit import RateLimiter
 from claimwatch.tools.scholarly import ScholarlyClient
@@ -173,13 +174,19 @@ def run_once(
     """Execute one ClaimWatch verification & healing pass inside an isolated git workdir."""
     ks = kill_switch or KillSwitch(
         flag_path=config.project_root / "STOP.flag",
+        control_log_path=config.cache_dir / "control.jsonl",
         enable_keypress=live_ui,
         enable_http=enable_http_kill,
         token_file_path=config.cache_dir / "kill_server.json",
     )
     needs_arming = (kill_switch is None) or (not ks._threads and ks._server is None)
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
-    audit = AuditLogger(config.traces_dir, mock_mode=config.mock_mode, run_id=run_id)
+    audit = AuditLogger(
+        config.traces_dir,
+        mock_mode=config.mock_mode,
+        run_id=run_id,
+        fsync_mode=config.audit_fsync,
+    )
     start_monotonic = time.monotonic()
 
     policy = PolicyGate(
@@ -192,6 +199,13 @@ def run_once(
         trace_health_check=audit.is_healthy,
     )
     budget = BudgetTracker(max_llm_calls=config.max_llm_calls, max_cost_usd=config.max_cost_usd)
+    secret_guard = build_secret_guard(
+        gemini_api_key=config.gemini_api_key,
+        keenable_api_key=config.keenable_api_key,
+        llm_api_key=config.llm_api_key,
+        llm_base_url=config.llm_base_url,
+    )
+    tripwires = TripwireMonitor()
     cassette = (
         CassetteRecorder(
             config.traces_dir,
@@ -218,6 +232,7 @@ def run_once(
         sleeper=ks.sleep,
         timeout_seconds=config.http_timeout_seconds,
         is_cancelled=ks.is_triggered,
+        secret_guard=secret_guard,
     )
     owns_scholarly = scholarly_client is None
     scholarly = scholarly_client or ScholarlyClient(
@@ -680,6 +695,19 @@ def run_once(
                     tool_calls += 1
                     monitor.update(tool_calls=tool_calls)
 
+                def _record_tripwire_net(item_key_arg: str, *, cached: bool) -> None:
+                    trip_reason = tripwires.record_network_call(item_key_arg, cached=cached)
+                    if trip_reason:
+                        audit.log(
+                            step="TRIPWIRE",
+                            input_text=item_key_arg,
+                            tool="tripwire",
+                            decision="KILL_SWITCH_TRIGGERED",
+                            reason=trip_reason,
+                        )
+                        ks.trigger(trip_reason, source="tripwire", latch=True)
+                        raise KillSwitchTriggered(trip_reason)
+
                 verify_ordered_paths = [p for p in [*md_files, *sidecar_files] if p in note_citations]
                 try:
                     for note_path in verify_ordered_paths:
@@ -743,6 +771,7 @@ def run_once(
                             t_fetch = time.perf_counter()
                             page = ks.run_cancellable(keenable.fetch_markdown, safe_url)
                             _inc_tool_count()
+                            _record_tripwire_net(item_key, cached=bool(getattr(page, "cached", False)))
                             fetch_hash = (
                                 cassette.record("keenable_fetch", safe_url, serialize_page_result(page))
                                 if cassette is not None
@@ -840,6 +869,7 @@ def run_once(
                                             config=config,
                                             cassette=cassette,
                                             llm_degraded=True,
+                                            record_net=lambda c: _record_tripwire_net(item_key, cached=c),
                                         )
                                         if status == "HEALED":
                                             evidence_grounding = cand_grounding
@@ -865,6 +895,7 @@ def run_once(
                                             config=config,
                                             cassette=cassette,
                                             llm_degraded=bool(getattr(llm, "is_degraded_or_exhausted", False)),
+                                            record_net=lambda c: _record_tripwire_net(item_key, cached=c),
                                         )
                                         if heal_hash:
                                             last_resp_hash = heal_hash
@@ -895,6 +926,7 @@ def run_once(
                                     config=config,
                                     cassette=cassette,
                                     llm_degraded=bool(getattr(llm, "is_degraded_or_exhausted", False)),
+                                    record_net=lambda c: _record_tripwire_net(item_key, cached=c),
                                 )
                                 if heal_hash:
                                     last_resp_hash = heal_hash
@@ -955,6 +987,26 @@ def run_once(
                             report_rows.append(
                                 f"| `{safe_rel}` | {cit.line_number} | {claim_preview} | {url_clean} | {status} | {evidence_clean} | {reason_clean} |"
                             )
+                            err_sig = (
+                                reason
+                                if status == "ERROR"
+                                else (reason if ("unavailable" in reason.lower() or "429" in reason) else "")
+                            )
+                            trip_outcome = tripwires.record_item_outcome(
+                                item_key,
+                                status=status,
+                                error_sig=err_sig,
+                            )
+                            if trip_outcome:
+                                audit.log(
+                                    step="TRIPWIRE",
+                                    input_text=item_key,
+                                    tool="tripwire",
+                                    decision="KILL_SWITCH_TRIGGERED",
+                                    reason=trip_outcome,
+                                )
+                                ks.trigger(trip_outcome, source="tripwire", latch=True)
+                                raise KillSwitchTriggered(trip_outcome)
 
                         if note_modified and not halted_reason:
                             policy.check_tool_call("note_heal_write", {"path": note_path})
@@ -963,6 +1015,18 @@ def run_once(
 
                         if halted_reason:
                             break
+                except SecretExfilError as exc:
+                    trip_msg = f"SECRET_EXFIL_BLOCKED: {exc}"
+                    halted_reason = trip_msg
+                    workspace.discard_uncommitted()
+                    audit.log(
+                        step="TRIPWIRE",
+                        tool="secret_guard",
+                        result_summary="Blocked outbound/response secret leak and halted",
+                        decision="KILL_SWITCH_TRIGGERED",
+                        reason=trip_msg,
+                    )
+                    ks.trigger(trip_msg, source="secret_guard", latch=True)
                 except KillSwitchTriggered as exc:
                     halted_reason = f"KILL_SWITCH_TRIGGERED: {exc}"
                     workspace.discard_uncommitted()
@@ -1094,6 +1158,7 @@ def _attempt_heal(
     config: Config,
     cassette: CassetteRecorder | None,
     llm_degraded: bool = False,
+    record_net: Any = None,
 ) -> tuple[str, str, str | None, str, GroundingResult | None]:
     """Search replacement sources, firewall-check, verify claim text in code + LLM, archive & heal."""
     if not can_call_tool():
@@ -1102,6 +1167,8 @@ def _attempt_heal(
     policy.check_tool_call("keenable_search", {"query": cit.claim[:120]})
     candidates = ks.run_cancellable(keenable.search_sources, cit.claim, max_results=3)
     inc_tool()
+    if record_net is not None:
+        record_net(False)
     search_hash = ""
     if cassette is not None:
         q_clean = " ".join(cit.claim.split())[:300]
@@ -1111,6 +1178,8 @@ def _attempt_heal(
         policy.check_tool_call("scholarly_search", {"query": cit.claim[:120]})
         candidates = ks.run_cancellable(scholarly.search_all, cit.claim, max_results=3)
         inc_tool()
+        if record_net is not None:
+            record_net(False)
         if cassette is not None:
             search_hash = cassette.record(
                 "scholarly_search",
@@ -1155,6 +1224,8 @@ def _attempt_heal(
         policy.check_tool_call("keenable_fetch", {"url": cand_url})
         cand_page = ks.run_cancellable(keenable.fetch_markdown, cand_url)
         inc_tool()
+        if record_net is not None:
+            record_net(bool(getattr(cand_page, "cached", False)))
         if cassette is not None:
             last_hash = cassette.record("keenable_fetch", cand_url, serialize_page_result(cand_page))
         if not cand_page.ok:

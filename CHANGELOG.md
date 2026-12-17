@@ -4,35 +4,23 @@ All notable changes to Claimwatch are documented in this file.
 
 ## [Unreleased]
 
-### Added (v0.2.1 P2 - Verbatim quote grounding & honest live tests)
-- Verbatim quote verification (`src/claimwatch/safety/grounding.py`, crediting Durella) checking NFKC, curly punctuation, case/whitespace normalization, ordered ellipsis fragments (`>= 12` non-space chars), and strict source-page-only matching.
-- Numeric, version, date, unit, negation-context, and polarity-reversal agreement checks before allowing `VALID` or `HEALED` status.
-- Required `"quote"` field in Gemini verification schema and mock passage selector, plus an `Evidence` column with `[start:end]` spans in `VERIFICATION_REPORT.md` and `DECISION`/`HEAL` audit events.
-- Grounding, thinking-token costing, header-only API-key placement, and retry/skip live failover tests (`tests/test_grounding.py`, `tests/test_verifier_adversarial.py`).
-- P2 mock eval snapshot (`docs/eval_p2_mock.json`): `auto_approve_precision` rose from `0.5556` to `1.0000` and `false_heal_rate` dropped from `0.3077` to `0.0000`, with `0.0000` quote false-reject and benign over-block rates.
+## [0.2.1] - 2026-12-17
 
-### Added (v0.2.1 P1 - Correctness, scanner, and eval baseline)
-- Pure-stdlib Markdown link scanner and offset-exact `replace_citation_url()` in `src/claimwatch/agent/extract.py` handling balanced parens, `<>` destinations, link titles, reference/footnote definitions, autolinks, bare URLs, UTF-8 BOM, CRLF/LF, and trailing newlines without touching inert code/comments.
-- `claimwatch eval` command (`src/claimwatch/agent/eval_runner.py`, `tests/fixtures/eval_corpus.json`) reporting `auto_approve_precision`, `false_heal_rate`, `needs_review_rate`, `quote_false_reject_rate`, and benign firewall over-blocking; recorded the pre-P2 mock baseline in `docs/eval_baseline_p1_mock.json`.
-- CommonMark parity and lossless-replacement property tests in `tests/test_markdown_scanner_properties.py` using `hypothesis` and `markdown-it-py`.
-- Exact sub-millicent formatting (`$0.000012`), `(+unpriced)` mixed-run indicator, and `cost_usd_exact` sums in `src/claimwatch/llm/pricing.py` and `src/claimwatch/safety/audit.py`.
+### Added (Safety, Grounding & Observability)
+- Shared stdlib Markdown block parser (`src/claimwatch/safety/markdown_blocks.py`) and pure-stdlib link scanner (`src/claimwatch/agent/extract.py`) with `INJECTION_EXAMPLE` handling for inert user-note quotes, strict quarantining for obfuscation/unclosed fences/fetched pages/sidecars, and `hypothesis` + `markdown-it-py` parity tests (`tests/test_markdown_scanner_properties.py`).
+- `claimwatch eval` command (`src/claimwatch/agent/eval_runner.py`, `tests/fixtures/eval_corpus.json`) tracking `auto_approve_precision`, `false_heal_rate`, `needs_review_rate`, `quote_false_reject_rate`, and benign firewall over-blocking (`docs/eval_baseline_p1_mock.json` -> `docs/eval_p2_mock.json`).
+- Verbatim quote and numeric/date/unit/negation grounding (`src/claimwatch/safety/grounding.py`, crediting Durella) required before auto-approving `VALID` or `HEALED`, plus an `Evidence` column with `[start:end]` spans in `VERIFICATION_REPORT.md` (`tests/test_grounding.py`).
+- Hearth-style latched `STOP.flag` (atomic writes) with file-locked, SHA-256 hash-chained `.cache/control.jsonl` (tamper-evident, not tamper-proof) and `claimwatch status` / `claimwatch resume` CLI commands (`src/claimwatch/safety/control_log.py`).
+- Runtime `TripwireMonitor` (uncached calls per item + no-progress streak) and `SecretHostBindingGuard` attached at HTTP client construction (`src/claimwatch/safety/tripwires.py`).
+- `AUDIT_FSYNC=always|critical` configurable durability (`always` default after Windows benchmark) in `src/claimwatch/safety/audit.py`.
+- Documented `CW-XXXX` error catalog (`src/claimwatch/safety/errors.py`, generated `docs/errors.md`), global `--debug` flag, and secret/query-scrubbed `traces/crash-*.log` reports (`tests/test_p3_safety.py`).
 
-### Fixed (v0.2.1 P1)
-- Cassette replay now stores `run_metadata`, preserves Windows CRLF bytes cleanly during snapshot materialization, tracks degraded LLM state in `_ReplayLLMClient`, and verifies full outcome parity across `DECISION`, firewall, URL validation, heal, and kill events.
-- `ResilientLLMRouter`, `GeminiLLMClient`, and `OpenAICompatLLMClient` now record paid token usage on HTTP 200 responses even when JSON validation fails, without double-counting on valid attempts.
-- `MAX_COST_USD=0.0` strictly blocks paid live attempts while letting `$0.00` mock runs proceed cleanly.
-- `trap_runner.py` now checks expected `quarantined_count`, `error_count`, `conflict_count`, and zero valid/healed counts across direct and indirect Trap Pack passes.
-- `sanitize_note_label()` now redacts Windows reserved device names, trailing dots/spaces, `<`/`>`, bidi override characters, and overly long filenames.
-
-### Added (v0.2.1 Firewall Policy)
-- Shared stdlib Markdown block parser (`src/claimwatch/safety/markdown_blocks.py`) used across firewall, citation extractor, and LLM prompt builder.
-- `INJECTION_EXAMPLE` handling for plain-text attack phrases quoted inside closed code fences, inline code, or blockquotes of user notes (excluded from extraction, prompts, and reports without blocking other citations in the note).
-- Benign security-notes fixture corpus (`tests/fixtures/benign_security_notes/`) and parser-differential tests (`tests/test_firewall_policy.py`).
-
-### Changed (v0.2.1 P0 - Tooling & XML hardening)
-- Moved `pytest` alongside `pytest-cov`, `markdown-it-py`, `hypothesis`, `ruff`, and `pyright` into `[project.optional-dependencies] dev` in `pyproject.toml`.
-- Switched arXiv Atom XML parsing in `src/claimwatch/tools/scholarly.py` from stdlib `xml.etree.ElementTree` to `defusedxml.ElementTree`.
-- Added `[tool.ruff]` and `[tool.pyright]` (`src/claimwatch/safety`) configuration and cleaned up initial lint/import sorting findings across `src/` and `tests/`.
+### Changed & Fixed
+- `KillSwitchTriggered` now inherits from `BaseException` so `except Exception:` blocks cannot swallow kills mid-flight while `finally:` cleanup still runs cleanly.
+- Cassette replay (`src/claimwatch/safety/cassette.py`, `src/claimwatch/cli.py`) persists `run_metadata`, writes exact snapshot bytes to preserve CRLF on Windows, tracks degraded LLM state in `_ReplayLLMClient`, and checks full outcome parity across `DECISION`, firewall, URL, heal, and kill steps.
+- LLM adapters (`gemini.py`, `openai_compat.py`, `router.py`) record paid token usage on HTTP 200 responses before JSON validation without double-counting, bill `thoughts_tokens` cleanly, keep API keys in headers only, and honor `MAX_COST_USD=0.0`.
+- `audit.py` and `pricing.py` track `cost_usd_exact` sums and format sub-millicent amounts cleanly (`$0.000012` and `(+unpriced)` suffixes).
+- `trap_runner.py` verifies exact blocked counts across direct/indirect modes, `sanitize_note_label()` handles Windows reserved names/trailing dots/spaces/bidi/long paths, `scholarly.py` uses `defusedxml`, and live failover tests retry or skip cleanly on provider outage.
 
 ## [0.2.0] - 2026-12-17
 

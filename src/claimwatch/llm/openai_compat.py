@@ -11,6 +11,7 @@ from claimwatch.llm.base import LLMClient, LLMVerdict, validate_verdict_payload
 from claimwatch.llm.gemini import _SYSTEM_INSTRUCTION, RateLimitOrTransientError, _build_prompt
 from claimwatch.llm.pricing import BudgetExceededError, TokenUsage
 from claimwatch.safety.killswitch import KillSwitchTriggered
+from claimwatch.safety.tripwires import SecretHostBindingGuard, build_secret_guard
 from claimwatch.tools.rate_limit import parse_retry_after
 
 
@@ -26,6 +27,7 @@ class OpenAICompatLLMClient(LLMClient):
         http_client: httpx.Client | None = None,
         timeout_seconds: float = 20.0,
         on_attempt: Callable[[int], None] | None = None,
+        secret_guard: SecretHostBindingGuard | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
@@ -33,6 +35,8 @@ class OpenAICompatLLMClient(LLMClient):
         self._http = http_client or httpx.Client(timeout=timeout_seconds)
         self._owns_http = http_client is None
         self._on_attempt = on_attempt
+        guard = secret_guard or build_secret_guard(llm_api_key=api_key, llm_base_url=self.base_url)
+        guard.attach_to_httpx(self._http)
 
     def close(self) -> None:
         if self._owns_http:

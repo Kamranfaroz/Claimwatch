@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "claimwatch"
-version = "0.2.0"
+version = "0.2.1"
 description = "Autonomous Research & Study agent that keeps a Markdown research vault trustworthy."
 readme = "README.md"
 license = { text = "MIT" }

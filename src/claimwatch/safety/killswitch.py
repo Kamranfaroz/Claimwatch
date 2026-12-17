@@ -15,20 +15,23 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar
 from urllib.parse import parse_qs, urlparse
 
+from claimwatch.safety.control_log import append_control_event, write_stop_flag_atomic
+
 T = TypeVar("T")
 
 
-class KillSwitchTriggered(RuntimeError):
-    """Raised when the kill switch cancels a pending operation mid-flight."""
+class KillSwitchTriggered(BaseException):
+    """Raised when the kill switch cancels a pending operation mid-flight (uncatchable by except Exception)."""
 
 
 class KillSwitch:
-    """Thread-safe kill switch with keypress, STOP.flag, and HTTP endpoint listeners."""
+    """Thread-safe kill switch with keypress, atomic STOP.flag, control.jsonl, and HTTP POST /kill."""
 
     def __init__(
         self,
         *,
         flag_path: Path | None = None,
+        control_log_path: Path | None = None,
         http_host: str = "127.0.0.1",
         http_port: int = 8765,
         enable_keypress: bool = True,
@@ -40,6 +43,7 @@ class KillSwitch:
         self._lock = threading.Lock()
         self.reason: str = ""
         self.flag_path = flag_path
+        self.control_log_path = control_log_path
         self.http_host = http_host
         self.http_port = http_port
         self.enable_keypress = enable_keypress
@@ -85,12 +89,14 @@ class KillSwitch:
         if self.is_triggered():
             raise KillSwitchTriggered(self.reason)
 
-    def trigger(self, reason: str = "manual") -> None:
+    def trigger(self, reason: str = "manual", *, source: str = "killswitch", latch: bool = True) -> None:
         closables: list[Callable[[], None]] = []
+        should_record = False
         with self._lock:
             if not self._event.is_set():
                 self.reason = reason
                 self._event.set()
+                should_record = True
             closables = list(self._closables)
         # Close active HTTP/LLM transports outside the lock so blocked socket reads abort at once.
         for close_fn in closables:
@@ -98,15 +104,32 @@ class KillSwitch:
                 close_fn()
             except Exception:
                 pass
+        if should_record:
+            if latch and self.flag_path is not None and not self.flag_path.exists():
+                try:
+                    write_stop_flag_atomic(self.flag_path, reason=reason, source=source)
+                except OSError:
+                    pass
+            if self.control_log_path is not None:
+                try:
+                    append_control_event(
+                        self.control_log_path,
+                        action="KILL",
+                        reason=reason,
+                        actor=source,
+                        details={"latched": bool(latch and self.flag_path is not None)},
+                    )
+                except Exception:
+                    pass
 
     def is_triggered(self) -> bool:
         if not self._event.is_set() and self.flag_path is not None and self.flag_path.exists():
-            self.trigger(f"STOP.flag detected ({self.flag_path})")
+            self.trigger(f"STOP.flag detected ({self.flag_path})", source="stop_flag", latch=False)
         return self._event.is_set()
 
     def start(self) -> None:
         if self.flag_path is not None and self.flag_path.exists():
-            self.trigger(f"STOP.flag detected ({self.flag_path})")
+            self.trigger(f"STOP.flag detected ({self.flag_path})", source="stop_flag", latch=False)
 
         if self.flag_path is not None:
             t_flag = threading.Thread(target=self._watch_flag, daemon=True, name="cw-kill-flag")
@@ -158,6 +181,10 @@ class KillSwitch:
             except Exception:
                 pass
             self._server = None
+        for thread in list(self._threads):
+            if thread.is_alive():
+                thread.join(timeout=0.2)
+        self._threads.clear()
         self._cleanup_token_file()
 
     @contextmanager
@@ -183,7 +210,7 @@ class KillSwitch:
                     wait_budget = 0.25 if self._closables else 0.05
                     try:
                         future.result(timeout=wait_budget)
-                    except Exception:
+                    except BaseException:
                         pass
                     raise KillSwitchTriggered(self.reason)
                 time.sleep(0.05)
@@ -196,7 +223,7 @@ class KillSwitch:
     def _watch_flag(self) -> None:
         while not self._stop_listeners.is_set() and not self._event.is_set():
             if self.flag_path is not None and self.flag_path.exists():
-                self.trigger(f"STOP.flag detected ({self.flag_path})")
+                self.trigger(f"STOP.flag detected ({self.flag_path})", source="stop_flag", latch=False)
                 return
             self._stop_listeners.wait(0.1)
 
@@ -209,7 +236,7 @@ class KillSwitch:
                     if msvcrt.kbhit():
                         ch = msvcrt.getwch()
                         if ch.lower() in {"q", "k"}:
-                            self.trigger(f"Keypress '{ch.lower()}'")
+                            self.trigger(f"Keypress '{ch.lower()}'", source="keypress", latch=True)
                             return
                     self._stop_listeners.wait(0.08)
             else:
@@ -228,7 +255,7 @@ class KillSwitch:
                         if ready:
                             ch = sys.stdin.read(1)
                             if ch.lower() in {"q", "k"}:
-                                self.trigger(f"Keypress '{ch.lower()}'")
+                                self.trigger(f"Keypress '{ch.lower()}'", source="keypress", latch=True)
                                 return
                 finally:
                     termios.tcsetattr(fd, termios.TCSADRAIN, old)
@@ -269,7 +296,7 @@ class KillSwitch:
                     self.wfile.write(b'{"error":"invalid_kill_token"}')
                     return
 
-                ks.trigger("HTTP POST /kill")
+                ks.trigger("HTTP POST /kill", source="http_kill", latch=True)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()

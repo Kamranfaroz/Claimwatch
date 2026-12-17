@@ -1,0 +1,21 @@
+# ClaimWatch Error Codes
+
+Every error code below maps directly to `src/claimwatch/safety/errors.py`. Regenerate this file instead of editing it by hand.
+
+| Code | Category | Title | What to do |
+|---|---|---|---|
+| `CW-1001` | config | Invalid or incomplete configuration | Check `.env` against `.env.example` or pass `--mock` for a key-free run. |
+| `CW-1002` | input | Vault or input path not found | Pass an existing folder to `--vault <path>` (for example `sample_vault`). |
+| `CW-1003` | replay | Trace or replay cassette not found | Pass a valid `traces/*.jsonl` file recorded with cassette snapshots enabled. |
+| `CW-2001` | safety | Policy gate violation | Check that all target paths stay inside the active workdir/traces jail and heal branches. |
+| `CW-2002` | safety | Disallowed or unsafe URL rejected | Use public `https://` or `http://` URLs; private IPs, localhost, credentials, and non-HTTP schemes are blocked. |
+| `CW-2003` | safety | Hostile or obfuscated content quarantined | Inspect the quarantined copy inside the isolated workdir before trusting the source. |
+| `CW-2004` | safety | Secret-to-host binding violation | Registered API keys may travel only in auth headers to their bound API host. |
+| `CW-3001` | control | Workspace halted by STOP.flag latch | Run `claimwatch status` to inspect the latch reason, then `claimwatch resume` once safe. |
+| `CW-3002` | control | Kill switch triggered mid-run | Inspect `traces/` and `.cache/control.jsonl`, then clear the latch with `claimwatch resume`. |
+| `CW-3003` | control | Runtime safety tripwire tripped | Check repeated uncached calls or consecutive errors in traces; reset latch via `claimwatch resume`. |
+| `CW-4001` | budget | LLM call or cost budget exceeded | Increase `MAX_LLM_CALLS` or `MAX_COST_USD` in `.env`, or run with `--mock`. |
+| `CW-5001` | replay | Deterministic replay mismatch | Verify the cassette matches the trace run and no recorded outcome step diverged. |
+| `CW-5002` | audit | Audit or control ledger integrity error | Verify filesystem permissions and check `traces/*.jsonl` and `.cache/control.jsonl` chains. |
+| `CW-6001` | provider | External provider authentication, quota, or availability error | Verify provider keys/credits or pass `--mock` to test offline. |
+| `CW-9000` | internal | Unexpected internal error | Check the scrubbed crash log written under `traces/` or re-run with `--debug`. |

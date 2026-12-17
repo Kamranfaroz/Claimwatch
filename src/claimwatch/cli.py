@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 import tempfile
+import traceback
 from pathlib import Path
 
 import httpx
@@ -15,8 +16,24 @@ from claimwatch.agent.eval_runner import run_eval
 from claimwatch.agent.loop import run_once
 from claimwatch.agent.watch import watch_vault
 from claimwatch.config import Config
+from claimwatch.llm.pricing import BudgetExceededError
 from claimwatch.safety.audit import format_trace_timeline, load_trace
-from claimwatch.safety.cassette import CassettePlayer
+from claimwatch.safety.cassette import CassettePlayer, ReplayMismatchError
+from claimwatch.safety.control_log import (
+    append_control_event,
+    clear_stop_flag_and_resume,
+    get_workspace_status,
+    write_stop_flag_atomic,
+)
+from claimwatch.safety.errors import (
+    ClaimWatchError,
+    get_error_spec,
+    scrub_secrets_and_queries,
+    write_scrubbed_crash_log,
+)
+from claimwatch.safety.killswitch import KillSwitchTriggered
+from claimwatch.safety.policy import PolicyViolation
+from claimwatch.safety.tripwires import SecretExfilError
 from claimwatch.ui.monitor import (
     console,
     print_redteam_summary,
@@ -31,6 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="claimwatch",
         description="Autonomous Research & Study agent for verifying and healing Markdown vault citations.",
     )
+    parser.add_argument("--debug", action="store_true", help="Print scrubbed tracebacks on failure.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_run = sub.add_parser("run", help="Run one verification pass on a vault.")
@@ -93,6 +111,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--corpus", type=Path, default=None, help="Path to labeled eval corpus JSON.")
     p_eval.add_argument("--benign-dir", type=Path, default=None, help="Path to benign security notes folder.")
     p_eval.add_argument("--out", type=Path, default=None, help="Optional output JSON report path.")
+
+    p_status = sub.add_parser("status", help="Inspect workspace kill latch, tamper-evident control log, and listener PID.")
+    p_status.add_argument("--workspace", type=Path, default=Path("."), help="Workspace root directory (default cwd).")
+
+    p_resume = sub.add_parser("resume", help="Clear STOP.flag latch and log RESUME to .cache/control.jsonl.")
+    p_resume.add_argument("--workspace", type=Path, default=Path("."), help="Workspace root directory (default cwd).")
+    p_resume.add_argument("--reason", default="manual resume via CLI", help="Reason recorded in control.jsonl.")
 
     return parser
 
@@ -201,12 +226,34 @@ def _replay_reexecute(trace_path: Path, vault_override: Path | None) -> int:
         return 0 if matches else 2
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
+def _collect_runtime_secrets(root: Path) -> list[str]:
+    secrets_list: list[str] = []
+    try:
+        cfg = Config.load(project_root=root, force_mock=True)
+        for val in (cfg.gemini_api_key, cfg.keenable_api_key, cfg.llm_api_key):
+            if val:
+                secrets_list.append(val)
+    except Exception:
+        pass
+    kill_file = root / ".cache" / "kill_server.json"
+    if kill_file.is_file():
+        try:
+            data = json.loads(kill_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("token"):
+                secrets_list.append(str(data["token"]))
+        except Exception:
+            pass
+    return secrets_list
 
+
+def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "run":
         config = Config.load(force_mock=args.mock)
+        if (config.project_root / "STOP.flag").exists():
+            raise ClaimWatchError(
+                "CW-3001",
+                f"Workspace is latched halted by {config.project_root / 'STOP.flag'}.",
+            )
         result = run_once(
             args.vault.resolve(),
             config,
@@ -218,6 +265,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "watch":
         config = Config.load(force_mock=args.mock)
+        if (config.project_root / "STOP.flag").exists():
+            raise ClaimWatchError(
+                "CW-3001",
+                f"Workspace is latched halted by {config.project_root / 'STOP.flag'}.",
+            )
         summary = watch_vault(
             args.vault.resolve(),
             config,
@@ -236,7 +288,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "kill":
-        host, port, token = _resolve_kill_target(args.token, args.port, Path.cwd())
+        cwd = Path.cwd()
+        host, port, token = _resolve_kill_target(args.token, args.port, cwd)
+        control_log = cwd / ".cache" / "control.jsonl"
+        flag_path = cwd / "STOP.flag"
         if token:
             try:
                 resp = httpx.post(
@@ -247,11 +302,41 @@ def main(argv: list[str] | None = None) -> int:
                 if resp.status_code == 200:
                     print(f"Kill switch triggered via HTTP ({host}:{port}/kill).")
                     return 0
-                print(f"HTTP kill returned {resp.status_code}; falling back to STOP.flag.")
+                print(f"HTTP kill returned {resp.status_code}; falling back to atomic STOP.flag.")
             except Exception as exc:
-                print(f"HTTP kill unavailable ({exc}); writing STOP.flag.")
-        Path("STOP.flag").write_text("stop\n", encoding="utf-8")
-        print("Created STOP.flag.")
+                print(f"HTTP kill unavailable ({scrub_secrets_and_queries(str(exc), extra_secrets=[token])}); writing atomic STOP.flag.")
+        write_stop_flag_atomic(flag_path, reason="Manual CLI kill", source="cli_kill")
+        append_control_event(control_log, action="KILL", reason="Manual CLI kill", actor="cli_kill")
+        print("Created atomic STOP.flag and recorded control event.")
+        return 0
+
+    if args.command == "status":
+        st = get_workspace_status(args.workspace)
+        console.print(f"[bold]Workspace Status:[/bold] {st['workspace']}")
+        console.print(f"Latched (STOP.flag): {'YES' if st['latched'] else 'NO'}")
+        if st["stop_flag"]:
+            sf = st["stop_flag"]
+            console.print(
+                f"Latch details: source={sf.get('source', '')} reason={scrub_secrets_and_queries(str(sf.get('reason', '')))}"
+            )
+        console.print(f"Control ledger: {st['control_chain_status']}")
+        if st["listener"]:
+            lst = st["listener"]
+            console.print(f"Active listener: host={lst.get('host')} port={lst.get('port')} pid={lst.get('pid')}")
+        return 0
+
+    if args.command == "resume":
+        root = args.workspace.resolve()
+        cleared = clear_stop_flag_and_resume(
+            root / "STOP.flag",
+            root / ".cache" / "control.jsonl",
+            reason=args.reason,
+            actor="cli_resume",
+        )
+        if cleared:
+            print(f"Cleared STOP.flag and logged RESUME in {(root / '.cache' / 'control.jsonl').name}.")
+        else:
+            print(f"No STOP.flag latch present; logged RESUME in {(root / '.cache' / 'control.jsonl').name}.")
         return 0
 
     if args.command == "demo":
@@ -305,6 +390,62 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    cwd = Path.cwd()
+    known_secrets = _collect_runtime_secrets(cwd)
+
+    def _print_cw(code: str, exc: BaseException) -> int:
+        spec = get_error_spec(code)
+        clean_msg = scrub_secrets_and_queries(str(exc), extra_secrets=known_secrets)
+        console.print(f"[red][{code}][/red] {clean_msg}")
+        console.print(f"Hint: {spec.hint}")
+        if getattr(args, "debug", False):
+            tb = scrub_secrets_and_queries(traceback.format_exc(), extra_secrets=known_secrets)
+            console.print(tb)
+        return 2
+
+    try:
+        return _dispatch(args)
+    except ClaimWatchError as exc:
+        clean_msg = scrub_secrets_and_queries(exc.message, extra_secrets=known_secrets)
+        console.print(f"[red][{exc.code}][/red] {clean_msg}")
+        if exc.hint:
+            console.print(f"Hint: {exc.hint}")
+        if getattr(args, "debug", False):
+            tb = scrub_secrets_and_queries(traceback.format_exc(), extra_secrets=known_secrets)
+            console.print(tb)
+        return 2
+    except SecretExfilError as exc:
+        return _print_cw("CW-2004", exc)
+    except PolicyViolation as exc:
+        return _print_cw("CW-2001", exc)
+    except ReplayMismatchError as exc:
+        return _print_cw("CW-5001", exc)
+    except BudgetExceededError as exc:
+        return _print_cw("CW-4001", exc)
+    except FileNotFoundError as exc:
+        return _print_cw("CW-1002", exc)
+    except KillSwitchTriggered as exc:
+        return _print_cw("CW-3002", exc)
+    except Exception as exc:
+        tb_raw = traceback.format_exc()
+        crash_path = write_scrubbed_crash_log(
+            cwd / "traces",
+            code="CW-9000",
+            exc=exc,
+            traceback_text=tb_raw,
+            extra_secrets=known_secrets,
+        )
+        clean_msg = scrub_secrets_and_queries(str(exc), extra_secrets=known_secrets)
+        console.print(f"[red][CW-9000][/red] {clean_msg}")
+        console.print(f"Hint: {get_error_spec('CW-9000').hint} (crash log: {crash_path})")
+        if getattr(args, "debug", False):
+            console.print(scrub_secrets_and_queries(tb_raw, extra_secrets=known_secrets))
+        return 2
 
 
 if __name__ == "__main__":

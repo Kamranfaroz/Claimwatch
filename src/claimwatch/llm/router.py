@@ -20,6 +20,7 @@ from claimwatch.llm.pricing import (
     estimate_min_prompt_cost_usd,
 )
 from claimwatch.safety.killswitch import KillSwitchTriggered
+from claimwatch.safety.tripwires import SecretExfilError, build_secret_guard
 from claimwatch.tools.rate_limit import compute_backoff_seconds
 
 
@@ -83,17 +84,25 @@ class ResilientLLMRouter(LLMClient):
                 output_cost_per_1m_usd=config.output_cost_per_1m_usd,
             )
 
+        guard = build_secret_guard(
+            gemini_api_key=config.gemini_api_key,
+            keenable_api_key=config.keenable_api_key,
+            llm_api_key=config.llm_api_key,
+            llm_base_url=config.llm_base_url,
+        )
         if config.has_gemini_key:
             primary: LLMClient | None = GeminiLLMClient(
                 config.gemini_api_key,
                 config.model_name,
                 timeout_seconds=config.http_timeout_seconds,
+                secret_guard=guard,
             )
             fallback: LLMClient | None = (
                 GeminiLLMClient(
                     config.gemini_api_key,
                     config.fallback_model,
                     timeout_seconds=config.http_timeout_seconds,
+                    secret_guard=guard,
                 )
                 if config.fallback_model and config.fallback_model != config.model_name
                 else None
@@ -104,6 +113,7 @@ class ResilientLLMRouter(LLMClient):
                 config.llm_api_key,
                 config.model_name,
                 timeout_seconds=config.http_timeout_seconds,
+                secret_guard=guard,
             )
             fallback = (
                 OpenAICompatLLMClient(
@@ -111,6 +121,7 @@ class ResilientLLMRouter(LLMClient):
                     config.llm_api_key,
                     config.fallback_model,
                     timeout_seconds=config.http_timeout_seconds,
+                    secret_guard=guard,
                 )
                 if config.fallback_model and config.fallback_model != config.model_name
                 else None
@@ -209,7 +220,7 @@ class ResilientLLMRouter(LLMClient):
                     kwargs["on_usage"] = _record_usage
                 verdict = client.verify_claim(claim, page_markdown, **kwargs)  # type: ignore[arg-type]
                 return verdict, usage_recorded[0]
-            except (BudgetExceededError, KillSwitchTriggered):
+            except (BudgetExceededError, KillSwitchTriggered, SecretExfilError):
                 raise
             except RateLimitOrTransientError as exc:
                 self._check_cancelled("cancelled during LLM backoff")
@@ -291,7 +302,7 @@ class ResilientLLMRouter(LLMClient):
             if self.cache is not None:
                 self.cache.put(cache_key, final)
             return final
-        except KillSwitchTriggered:
+        except (KillSwitchTriggered, SecretExfilError):
             raise
         except BudgetExceededError as exc:
             self._check_cancelled("cancelled during budget exhaustion")

@@ -51,6 +51,7 @@ def watch_vault(
 
     ks = KillSwitch(
         flag_path=config.project_root / "STOP.flag",
+        control_log_path=config.cache_dir / "control.jsonl",
         enable_keypress=live_ui,
         enable_http=enable_http_kill,
         token_file_path=config.cache_dir / "kill_server.json",

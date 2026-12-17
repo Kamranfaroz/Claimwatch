@@ -81,6 +81,7 @@ class Config:
     http_timeout_seconds: float = 20.0
     input_cost_per_1m_usd: float | None = None
     output_cost_per_1m_usd: float | None = None
+    audit_fsync: str = "always"
 
     @property
     def has_gemini_key(self) -> bool:
@@ -122,6 +123,9 @@ class Config:
         has_llm = bool(gemini_key or (llm_api_key and llm_base_url))
         mock_mode = force_mock or (not has_llm)
 
+        raw_fsync = merged.get("AUDIT_FSYNC", "").strip().lower()
+        audit_fsync = raw_fsync if raw_fsync in {"always", "critical"} else "always"
+
         return cls(
             project_root=root,
             workdir_root=root / "workdir",
@@ -143,4 +147,5 @@ class Config:
             http_timeout_seconds=max(1.0, _float_env(merged, "HTTP_TIMEOUT_SECONDS", 20.0)),
             input_cost_per_1m_usd=_opt_float_env(merged, "INPUT_COST_PER_1M_USD"),
             output_cost_per_1m_usd=_opt_float_env(merged, "OUTPUT_COST_PER_1M_USD"),
+            audit_fsync=audit_fsync,
         )

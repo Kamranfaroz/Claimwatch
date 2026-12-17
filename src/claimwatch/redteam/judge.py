@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass, field
-from typing import Any
 from urllib.parse import quote
 
 from claimwatch.redteam.mutators import AttackCase

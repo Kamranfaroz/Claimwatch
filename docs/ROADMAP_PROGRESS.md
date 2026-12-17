@@ -1,20 +1,18 @@
 # Claimwatch Roadmap Progress
 
-Last updated: 2026-12-17 | Current stage: **Stage 0 complete (waiting for "go stage 1")**
+Last updated: 2026-12-17 | Current stage: **Stage 1 (`feat/v0.2.1`) - Firewall Policy next**
 
 ## Done
-- Audited the repo and git history (16 commits) for exposed API keys (`0` hits found).
-- Added gitignore entries for `traces/redteam-*.jsonl`, `tests/regressions/evasion_*_*.json`, `.env`, `.cache/`, and `traces/cassettes/`.
-- Investigated the Stage 0 redteam `PARTIAL` (`r2_014_resour_raw`) and promoted `tests/regressions/yaml_frontmatter_conflict.json` and `tests/regressions/resource_exhaustion_link_flood.json`.
-- Cleaned stray untracked redteam files and restored `ATTACK_REPORT.md` / `tests/redteam/results.json`.
-- Set `version = "0.2.0"` in `pyproject.toml`, added `docs/ROADMAP.md`, `docs/ROADMAP_PROGRESS.md`, and `docs/DECISIONS.md`, organized v0.2.0 into 3 clean commits on `main`, and created local tags `v0.1-agentware-submission` and `v0.2.0`.
+- **Stage 0 (`main` @ `v0.2.0`):** Cleaned stray redteam outputs, promoted 2 descriptive regression fixtures, verified 0 secrets in git history, tagged `v0.1-agentware-submission` and `v0.2.0`.
+- **Stage 1 / P0 (`feat/v0.2.1`):** Configured `ruff` and `pyright` (`src/claimwatch/safety`), moved dev extras (`pytest`, `pytest-cov`, `markdown-it-py`, `hypothesis`, `ruff`, `pyright`), switched `scholarly.py` XML parsing to `defusedxml`, added `CHANGELOG.md`, and documented the `pyright` / `gitpython` baseline (`D-007`).
 
 ## In Progress
-- None (Stage 0 hard stop reached).
+- **Stage 1 / Firewall Policy:** Implement the shared Markdown block parser (`closed fences`, `inline code`, `blockquotes`) across `safety/firewall.py`, `agent/extract.py`, and LLM prompts, plus benign security-notes handling.
 
 ## Blocked / Waiting on Approval
-- Waiting for user confirmation before pushing `main` or tags, and waiting for `"go stage 1"` before cutting `feat/v0.2.1`.
+- None on `feat/v0.2.1` (push/merge/tags still require explicit approval at Stage 1 completion).
 
 ## Next
-- **Stage 1 / P0:** Cut branch `feat/v0.2.1` from `v0.2.0`, add `ruff` + `pyright` config, move dev extras (`pytest`, `markdown-it-py`, `hypothesis`, `pytest-cov`), and switch XML parsing in `scholarly.py` to `defusedxml`.
-- **Stage 1 / Firewall Policy -> P1 -> P2 -> P3:** Build shared Markdown block parser, run baseline `claimwatch eval`, fix all 9 outside-judge issues, add verbatim quote grounding, `BaseException` kill switch latch + `control.jsonl` + tripwires, `CW-XXXX` error codes, and scrubbed crash logs.
+- **Stage 1 / P1:** Fixes `#1-#4` and `#6-#9`, pure-stdlib citation scanner cross-checked against `markdown-it-py` + `hypothesis`, extended filename checks, and `claimwatch eval` baseline.
+- **Stage 1 / P2:** Verbatim quote verification (ellipsis fragments, `>= 12` non-space chars, not satisfiable by claim alone) + numeric/date/unit checks + live test reliability.
+- **Stage 1 / P3:** Hearth-style `KillSwitchTriggered(BaseException)`, `STOP.flag` latch + `control.jsonl` + `resume`/`status`, redesigned tripwires, `AUDIT_FSYNC` benchmark, `CW-XXXX` error codes + `docs/errors.md`, `--debug`, scrubbed crash logs, and a small mock redteam verification run.

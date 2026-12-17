@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass, field
-
+from dataclasses import dataclass
 
 # Verified per-1M-token USD pricing: (input_usd_per_1m, output_usd_per_1m).
 # Deliberately contains NO fabricated "default" fallback rate for unknown/local models.

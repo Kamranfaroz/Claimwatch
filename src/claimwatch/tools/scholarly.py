@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import os
-import xml.etree.ElementTree as ET
 from dataclasses import asdict
 from pathlib import Path
 from typing import Callable
 from urllib.parse import quote_plus
 
+import defusedxml.ElementTree as ET
 import httpx
 
 from claimwatch.safety.killswitch import KillSwitchTriggered
@@ -18,7 +18,7 @@ from claimwatch.tools.rate_limit import DiskWebCache, RateLimiter
 
 CROSSREF_API = "https://api.crossref.org/works"
 ARXIV_API = "https://export.arxiv.org/api/query"
-USER_AGENT = "ClaimWatch/0.1 (Research & Study citation healer)"
+USER_AGENT = "Claimwatch/0.2 (Research & Study citation healer)"
 
 
 class ScholarlyClient:

@@ -8,7 +8,7 @@ from typing import Callable
 import httpx
 
 from claimwatch.llm.base import LLMClient, LLMVerdict, validate_verdict_payload
-from claimwatch.llm.gemini import RateLimitOrTransientError, _SYSTEM_INSTRUCTION, _build_prompt
+from claimwatch.llm.gemini import _SYSTEM_INSTRUCTION, RateLimitOrTransientError, _build_prompt
 from claimwatch.llm.pricing import BudgetExceededError, TokenUsage
 from claimwatch.safety.killswitch import KillSwitchTriggered
 from claimwatch.tools.rate_limit import parse_retry_after

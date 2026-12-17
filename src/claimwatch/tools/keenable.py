@@ -11,6 +11,7 @@ from typing import Callable
 
 import httpx
 
+from claimwatch.safety.killswitch import KillSwitchTriggered
 from claimwatch.safety.policy import validate_url
 from claimwatch.tools.rate_limit import (
     DiskWebCache,
@@ -57,18 +58,22 @@ class KeenableClient:
         http_client: httpx.Client | None = None,
         sleeper: Callable[[float], None] | None = None,
         max_retries: int = 2,
+        timeout_seconds: float = 20.0,
+        is_cancelled: Callable[[], bool] | None = None,
+        base_url: str | None = None,
     ) -> None:
         self.api_key = api_key.strip()
         self.fixtures_dir = fixtures_dir
         self.mock_mode = mock_mode
-        env_base = os.environ.get("CLAIMWATCH_KEENABLE_BASE_URL", "").strip().rstrip("/")
+        env_base = (base_url or os.environ.get("CLAIMWATCH_KEENABLE_BASE_URL", "")).strip().rstrip("/")
         self.base_url = env_base or KEENABLE_BASE_URL
         self._use_stub = bool(env_base)
         self.limiter = limiter or RateLimiter(max_per_second=5.0, max_per_hour=500)
         self.cache = DiskWebCache(cache_dir)
-        self._http = http_client or httpx.Client(timeout=20.0)
+        self._http = http_client or httpx.Client(timeout=timeout_seconds)
         self._owns_http = http_client is None
         self._sleeper = sleeper or time.sleep
+        self._is_cancelled = is_cancelled
         self.max_retries = max_retries
 
     def close(self) -> None:
@@ -149,6 +154,8 @@ class KeenableClient:
             try:
                 resp = self._http.post(f"{self.base_url}{endpoint}", headers=headers, json=payload)
             except httpx.HTTPError as exc:
+                if self._is_cancelled and self._is_cancelled():
+                    raise KillSwitchTriggered("cancelled during Keenable request") from exc
                 last_exc = exc
                 if attempt < self.max_retries:
                     self._sleeper(compute_backoff_seconds(attempt))
@@ -221,7 +228,11 @@ class KeenableClient:
                 )
             self.cache.put("keenable_search", f"{max_results}:{query_clean}", [asdict(r) for r in results])
             return results
-        except Exception:
+        except KillSwitchTriggered:
+            raise
+        except Exception as exc:
+            if self._is_cancelled and self._is_cancelled():
+                raise KillSwitchTriggered("cancelled during Keenable search") from exc
             return self._fixture_search(query_clean, max_results, tier="fixture-fallback(error)")
 
     def fetch_markdown(self, url: str) -> PageResult:
@@ -308,7 +319,11 @@ class KeenableClient:
                 )
             self.cache.put("keenable_fetch", safe_url, asdict(result))
             return result
+        except KillSwitchTriggered:
+            raise
         except Exception as exc:
+            if self._is_cancelled and self._is_cancelled():
+                raise KillSwitchTriggered("cancelled during Keenable fetch") from exc
             return self._fixture_fetch(
                 safe_url,
                 tier="fixture-fallback(network)",

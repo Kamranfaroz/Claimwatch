@@ -200,9 +200,10 @@ def test_llm_json_validation_retry_and_429_fallback_chain(tmp_path: Path) -> Non
         max_429_retries=1,
     )
     verdict = router.verify_claim("PEP 517 defines build systems", "PEP 517 defines build systems in Python.")
-    assert verdict.tier == "degraded-rule"
-    assert verdict.supports is True
-    assert [s[0] for s in switches] == ["fallback_model", "degraded_rule_based", "degraded_rule_based"]
+    assert verdict.tier == "degraded-conservative"
+    assert verdict.degraded is True
+    assert verdict.supports is False
+    assert [s[0] for s in switches] == ["fallback_model", "degraded_conservative"]
 
 
 def test_validate_verdict_payload_rejects_bad_schema() -> None:

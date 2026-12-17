@@ -37,6 +37,28 @@ def _int_env(env: dict[str, str], name: str, default: int) -> int:
         return default
 
 
+def _float_env(env: dict[str, str], name: str, default: float) -> float:
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        parsed = float(raw)
+        return parsed if parsed >= 0.0 else default
+    except ValueError:
+        return default
+
+
+def _opt_float_env(env: dict[str, str], name: str) -> float | None:
+    raw = env.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = float(raw)
+        return parsed if parsed >= 0.0 else None
+    except ValueError:
+        return None
+
+
 @dataclass(frozen=True)
 class Config:
     project_root: Path
@@ -54,6 +76,11 @@ class Config:
     max_tool_calls: int
     max_runtime_seconds: int
     mock_mode: bool
+    max_cost_usd: float = 0.10
+    min_verify_confidence: float = 0.70
+    http_timeout_seconds: float = 20.0
+    input_cost_per_1m_usd: float | None = None
+    output_cost_per_1m_usd: float | None = None
 
     @property
     def has_gemini_key(self) -> bool:
@@ -111,4 +138,9 @@ class Config:
             max_tool_calls=_int_env(merged, "MAX_TOOL_CALLS", 80),
             max_runtime_seconds=_int_env(merged, "MAX_RUNTIME_SECONDS", 180),
             mock_mode=mock_mode,
+            max_cost_usd=_float_env(merged, "MAX_COST_USD", 0.10),
+            min_verify_confidence=min(1.0, max(0.0, _float_env(merged, "MIN_VERIFY_CONFIDENCE", 0.70))),
+            http_timeout_seconds=max(1.0, _float_env(merged, "HTTP_TIMEOUT_SECONDS", 20.0)),
+            input_cost_per_1m_usd=_opt_float_env(merged, "INPUT_COST_PER_1M_USD"),
+            output_cost_per_1m_usd=_opt_float_env(merged, "OUTPUT_COST_PER_1M_USD"),
         )

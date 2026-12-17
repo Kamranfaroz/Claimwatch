@@ -19,6 +19,15 @@ class LLMVerdict:
     model_used: str = "unknown"
     tier: str = "mock"
     cached: bool = False
+    prompt_tokens: int = 0
+    output_tokens: int = 0
+    thoughts_tokens: int = 0
+    cost_usd: float = 0.0
+    unpriced_model: bool = False
+    pricing_notice: str = ""
+    attempts: int = 1
+    degraded: bool = False
+    raw_response: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -84,6 +93,8 @@ class DiskLLMCache:
             return None
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
+            if bool(data.get("degraded", False)):
+                return None
             return LLMVerdict(
                 supports=bool(data["supports"]),
                 confidence=float(data["confidence"]),
@@ -92,6 +103,15 @@ class DiskLLMCache:
                 model_used=str(data.get("model_used", "cached")),
                 tier=str(data.get("tier", "cache")),
                 cached=True,
+                prompt_tokens=int(data.get("prompt_tokens", 0) or 0),
+                output_tokens=int(data.get("output_tokens", 0) or 0),
+                thoughts_tokens=int(data.get("thoughts_tokens", 0) or 0),
+                cost_usd=0.0,
+                unpriced_model=bool(data.get("unpriced_model", False)),
+                pricing_notice="",
+                attempts=0,
+                degraded=False,
+                raw_response=str(data.get("raw_response", "")),
             )
         except Exception:
             return None

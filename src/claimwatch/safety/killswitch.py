@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import sys
 import threading
@@ -33,6 +34,7 @@ class KillSwitch:
         enable_keypress: bool = True,
         enable_http: bool = True,
         token: str | None = None,
+        token_file_path: Path | None = None,
     ) -> None:
         self._event = threading.Event()
         self._lock = threading.Lock()
@@ -43,8 +45,10 @@ class KillSwitch:
         self.enable_keypress = enable_keypress
         self.enable_http = enable_http
         self.token = token or secrets.token_urlsafe(12)
+        self.token_file_path = token_file_path
         self.actual_port: int | None = None
 
+        self._closables: list[Callable[[], None]] = []
         self._stop_listeners = threading.Event()
         self._threads: list[threading.Thread] = []
         self._server: ThreadingHTTPServer | None = None
@@ -54,11 +58,46 @@ class KillSwitch:
         port = self.actual_port or self.http_port
         return f"http://{self.http_host}:{port}/kill"
 
+    @property
+    def redacted_hint(self) -> str:
+        """Human/audit-safe kill hint that never leaks the raw kill token."""
+        hint = "q/k | STOP.flag"
+        if self.actual_port:
+            hint += f" | claimwatch kill (POST {self.kill_url}, header X-Kill-Token)"
+        return hint
+
+    def register_closable(self, close_fn: Callable[[], None]) -> None:
+        with self._lock:
+            if close_fn not in self._closables:
+                self._closables.append(close_fn)
+
+    def unregister_closable(self, close_fn: Callable[[], None]) -> None:
+        with self._lock:
+            if close_fn in self._closables:
+                self._closables.remove(close_fn)
+
+    def sleep(self, seconds: float) -> None:
+        """Interruptible sleep that aborts immediately when the kill switch fires."""
+        if self.is_triggered():
+            raise KillSwitchTriggered(self.reason)
+        if seconds > 0:
+            self._event.wait(timeout=seconds)
+        if self.is_triggered():
+            raise KillSwitchTriggered(self.reason)
+
     def trigger(self, reason: str = "manual") -> None:
+        closables: list[Callable[[], None]] = []
         with self._lock:
             if not self._event.is_set():
                 self.reason = reason
                 self._event.set()
+            closables = list(self._closables)
+        # Close active HTTP/LLM transports outside the lock so blocked socket reads abort at once.
+        for close_fn in closables:
+            try:
+                close_fn()
+            except Exception:
+                pass
 
     def is_triggered(self) -> bool:
         if not self._event.is_set() and self.flag_path is not None and self.flag_path.exists():
@@ -81,6 +120,34 @@ class KillSwitch:
 
         if self.enable_http:
             self._start_http_server()
+            self._write_token_file()
+
+    def _write_token_file(self) -> None:
+        if self.token_file_path is None or not self.actual_port:
+            return
+        try:
+            self.token_file_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "host": self.http_host,
+                "port": self.actual_port,
+                "token": self.token,
+                "pid": os.getpid(),
+            }
+            self.token_file_path.write_text(json.dumps(payload), encoding="utf-8")
+            if os.name == "posix":
+                os.chmod(self.token_file_path, 0o600)
+        except OSError:
+            pass
+
+    def _cleanup_token_file(self) -> None:
+        if self.token_file_path is None or not self.token_file_path.exists():
+            return
+        try:
+            data = json.loads(self.token_file_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("pid") == os.getpid():
+                self.token_file_path.unlink(missing_ok=True)
+        except Exception:
+            pass
 
     def stop(self) -> None:
         self._stop_listeners.set()
@@ -91,6 +158,7 @@ class KillSwitch:
             except Exception:
                 pass
             self._server = None
+        self._cleanup_token_file()
 
     @contextmanager
     def armed(self) -> Iterator["KillSwitch"]:
@@ -111,6 +179,12 @@ class KillSwitch:
             while not future.done():
                 if self.is_triggered():
                     future.cancel()
+                    # Allow worker thread to unwind briefly after socket close before advancing.
+                    wait_budget = 0.25 if self._closables else 0.05
+                    try:
+                        future.result(timeout=wait_budget)
+                    except Exception:
+                        pass
                     raise KillSwitchTriggered(self.reason)
                 time.sleep(0.05)
             if self.is_triggered():

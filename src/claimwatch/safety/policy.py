@@ -113,6 +113,7 @@ class PolicyGate:
         max_llm_calls: int,
         max_tool_calls: int,
         max_runtime_seconds: int,
+        max_cost_usd: float = 0.10,
         trace_health_check: Callable[[], bool] | None = None,
     ) -> None:
         self.workdir_root = workdir_root.resolve()
@@ -121,6 +122,7 @@ class PolicyGate:
         self.max_llm_calls = max_llm_calls
         self.max_tool_calls = max_tool_calls
         self.max_runtime_seconds = max_runtime_seconds
+        self.max_cost_usd = max_cost_usd
         self._trace_health_check = trace_health_check
         self.quarantined_items: set[str] = set()
 
@@ -162,11 +164,20 @@ class PolicyGate:
         if branch_name in {"main", "master"} or not branch_name.startswith("agent/heal-"):
             raise PolicyViolation(f"Refusing git write on protected branch: {branch_name}")
 
-    def check_caps(self, *, llm_calls: int, tool_calls: int, elapsed_seconds: float) -> str | None:
+    def check_caps(
+        self,
+        *,
+        llm_calls: int,
+        tool_calls: int,
+        elapsed_seconds: float,
+        cost_usd: float = 0.0,
+    ) -> str | None:
         if elapsed_seconds > self.max_runtime_seconds:
             return f"MAX_RUNTIME_SECONDS ({self.max_runtime_seconds}s) reached"
         if tool_calls >= self.max_tool_calls:
             return f"MAX_TOOL_CALLS ({self.max_tool_calls}) reached"
         if llm_calls >= self.max_llm_calls:
             return f"MAX_LLM_CALLS ({self.max_llm_calls}) reached"
+        if self.max_cost_usd > 0 and cost_usd >= self.max_cost_usd:
+            return f"MAX_COST_USD (${self.max_cost_usd:.4f}) reached"
         return None

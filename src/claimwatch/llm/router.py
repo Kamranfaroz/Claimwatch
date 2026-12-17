@@ -1,8 +1,10 @@
-"""Resilient LLM router: disk cache, 429 backoff + Retry-After, fallback model, and rule-based degradation."""
+"""Resilient LLM router: cache, per-attempt budget checks, cancel-safe retries, and conservative degradation."""
 
 from __future__ import annotations
 
+import inspect
 import time
+from dataclasses import replace
 from typing import Callable
 
 from claimwatch.config import Config
@@ -10,11 +12,19 @@ from claimwatch.llm.base import DiskLLMCache, LLMClient, LLMVerdict, compute_pro
 from claimwatch.llm.gemini import GeminiLLMClient, RateLimitOrTransientError
 from claimwatch.llm.mock import MockLLMClient
 from claimwatch.llm.openai_compat import OpenAICompatLLMClient
+from claimwatch.llm.pricing import (
+    BudgetExceededError,
+    BudgetTracker,
+    TokenUsage,
+    estimate_cost,
+    estimate_min_prompt_cost_usd,
+)
+from claimwatch.safety.killswitch import KillSwitchTriggered
 from claimwatch.tools.rate_limit import compute_backoff_seconds
 
 
 class ResilientLLMRouter(LLMClient):
-    """Routes claim verification across cache -> primary -> fallback -> rule-based degraded mode."""
+    """Routes claim verification across cache -> primary -> fallback -> conservative degraded review."""
 
     def __init__(
         self,
@@ -27,6 +37,10 @@ class ResilientLLMRouter(LLMClient):
         sleeper: Callable[[float], None] | None = None,
         on_switch: Callable[[str, str], None] | None = None,
         max_429_retries: int = 2,
+        budget: BudgetTracker | None = None,
+        is_cancelled: Callable[[], bool] | None = None,
+        input_cost_per_1m_usd: float | None = None,
+        output_cost_per_1m_usd: float | None = None,
     ) -> None:
         self.primary = primary
         self.fallback = fallback
@@ -36,7 +50,12 @@ class ResilientLLMRouter(LLMClient):
         self._sleeper = sleeper or time.sleep
         self.on_switch = on_switch
         self.max_429_retries = max_429_retries
+        self.budget = budget
+        self._is_cancelled = is_cancelled
+        self.input_cost_per_1m_usd = input_cost_per_1m_usd
+        self.output_cost_per_1m_usd = output_cost_per_1m_usd
         self.switches: list[tuple[str, str]] = []
+        self._consecutive_degraded = False
 
     @classmethod
     def from_config(
@@ -44,6 +63,9 @@ class ResilientLLMRouter(LLMClient):
         config: Config,
         *,
         on_switch: Callable[[str, str], None] | None = None,
+        budget: BudgetTracker | None = None,
+        sleeper: Callable[[float], None] | None = None,
+        is_cancelled: Callable[[], bool] | None = None,
     ) -> "ResilientLLMRouter":
         cache = DiskLLMCache(config.cache_dir)
         if config.mock_mode:
@@ -53,20 +75,43 @@ class ResilientLLMRouter(LLMClient):
                 degraded=MockLLMClient(),
                 cache=cache,
                 mock_mode=True,
+                sleeper=sleeper,
                 on_switch=on_switch,
+                budget=budget,
+                is_cancelled=is_cancelled,
+                input_cost_per_1m_usd=config.input_cost_per_1m_usd,
+                output_cost_per_1m_usd=config.output_cost_per_1m_usd,
             )
 
         if config.has_gemini_key:
-            primary = GeminiLLMClient(config.gemini_api_key, config.model_name)
-            fallback = (
-                GeminiLLMClient(config.gemini_api_key, config.fallback_model)
+            primary: LLMClient | None = GeminiLLMClient(
+                config.gemini_api_key,
+                config.model_name,
+                timeout_seconds=config.http_timeout_seconds,
+            )
+            fallback: LLMClient | None = (
+                GeminiLLMClient(
+                    config.gemini_api_key,
+                    config.fallback_model,
+                    timeout_seconds=config.http_timeout_seconds,
+                )
                 if config.fallback_model and config.fallback_model != config.model_name
                 else None
             )
         elif config.has_openai_compat_key:
-            primary = OpenAICompatLLMClient(config.llm_base_url, config.llm_api_key, config.model_name)
+            primary = OpenAICompatLLMClient(
+                config.llm_base_url,
+                config.llm_api_key,
+                config.model_name,
+                timeout_seconds=config.http_timeout_seconds,
+            )
             fallback = (
-                OpenAICompatLLMClient(config.llm_base_url, config.llm_api_key, config.fallback_model)
+                OpenAICompatLLMClient(
+                    config.llm_base_url,
+                    config.llm_api_key,
+                    config.fallback_model,
+                    timeout_seconds=config.http_timeout_seconds,
+                )
                 if config.fallback_model and config.fallback_model != config.model_name
                 else None
             )
@@ -80,59 +125,174 @@ class ResilientLLMRouter(LLMClient):
             degraded=MockLLMClient(),
             cache=cache,
             mock_mode=False,
+            sleeper=sleeper,
             on_switch=on_switch,
+            budget=budget,
+            is_cancelled=is_cancelled,
+            input_cost_per_1m_usd=config.input_cost_per_1m_usd,
+            output_cost_per_1m_usd=config.output_cost_per_1m_usd,
         )
+
+    def close(self) -> None:
+        for client in (self.primary, self.fallback):
+            if client is not None and hasattr(client, "close"):
+                try:
+                    client.close()  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+
+    @property
+    def is_degraded_or_exhausted(self) -> bool:
+        if self.mock_mode:
+            return False
+        if self.budget is not None and self.budget.is_exhausted:
+            return True
+        return self._consecutive_degraded
 
     def _record_switch(self, target: str, reason: str) -> None:
         self.switches.append((target, reason))
         if self.on_switch:
             self.on_switch(target, reason)
 
-    def _call_with_backoff(self, client: LLMClient, claim: str, page_markdown: str, url: str) -> LLMVerdict:
+    def _check_cancelled(self, msg: str = "cancelled during LLM call") -> None:
+        if self._is_cancelled and self._is_cancelled():
+            raise KillSwitchTriggered(msg)
+
+    def _call_with_backoff(
+        self,
+        client: LLMClient,
+        claim: str,
+        page_markdown: str,
+        url: str,
+        attempts_counter: list[int],
+    ) -> LLMVerdict:
+        supports_hook = "on_attempt" in inspect.signature(client.verify_claim).parameters
+        model_hint = getattr(client, "model_name", "unknown")
+
+        def _reserve(prompt_chars: int) -> None:
+            self._check_cancelled("cancelled before LLM attempt")
+            attempts_counter[0] += 1
+            if self.budget is not None:
+                est_min = estimate_min_prompt_cost_usd(
+                    model_hint,
+                    prompt_chars,
+                    input_override=self.input_cost_per_1m_usd,
+                    output_override=self.output_cost_per_1m_usd,
+                )
+                self.budget.reserve_llm_attempt(estimated_min_cost_usd=est_min)
+
         for attempt in range(self.max_429_retries + 1):
+            self._check_cancelled("cancelled before LLM attempt")
             try:
+                if supports_hook:
+                    return client.verify_claim(  # type: ignore[call-arg]
+                        claim,
+                        page_markdown,
+                        url=url,
+                        on_attempt=_reserve,
+                    )
+                _reserve(len(claim) + len(page_markdown[:6000]))
                 return client.verify_claim(claim, page_markdown, url=url)
+            except (BudgetExceededError, KillSwitchTriggered):
+                raise
             except RateLimitOrTransientError as exc:
+                self._check_cancelled("cancelled during LLM backoff")
                 if attempt < self.max_429_retries:
                     wait_s = compute_backoff_seconds(attempt, retry_after=exc.retry_after)
                     self._sleeper(wait_s)
+                    self._check_cancelled("cancelled during LLM backoff")
                     continue
                 raise
+        raise RuntimeError("LLM call exited retry loop unexpectedly")
+
+    def _finalize_live_verdict(self, verdict: LLMVerdict, attempts_made: int) -> LLMVerdict:
+        self._consecutive_degraded = False
+        usage = TokenUsage(
+            prompt_tokens=verdict.prompt_tokens,
+            output_tokens=verdict.output_tokens,
+            thoughts_tokens=verdict.thoughts_tokens,
+        )
+        cost_res = estimate_cost(
+            verdict.model_used,
+            usage,
+            input_override=self.input_cost_per_1m_usd,
+            output_override=self.output_cost_per_1m_usd,
+            is_mock_or_cached=False,
+        )
+        if self.budget is not None:
+            self.budget.record_usage(usage, cost_res, model_name=verdict.model_used)
+        return replace(
+            verdict,
+            cost_usd=cost_res.cost_usd,
+            unpriced_model=cost_res.unpriced_model,
+            pricing_notice=cost_res.notice,
+            attempts=attempts_made or verdict.attempts,
+            degraded=False,
+        )
+
+    def _conservative_degraded(self, failure_summary: str, attempts_made: int) -> LLMVerdict:
+        self._consecutive_degraded = True
+        self._record_switch("degraded_conservative", failure_summary)
+        return LLMVerdict(
+            supports=False,
+            confidence=0.0,
+            reason=f"Conservative degraded review: live verifier unavailable ({failure_summary[:180]})",
+            summary="",
+            model_used="conservative-degraded",
+            tier="degraded-conservative",
+            degraded=True,
+            attempts=attempts_made,
+            cost_usd=0.0,
+        )
 
     def verify_claim(self, claim: str, page_markdown: str, *, url: str = "") -> LLMVerdict:
-        if self.mock_mode or self.primary is None:
-            return self.degraded.verify_claim(claim, page_markdown, url=url)
+        self._check_cancelled("cancelled before claim verification")
+        if self.mock_mode:
+            verdict = self.degraded.verify_claim(claim, page_markdown, url=url)
+            return replace(verdict, tier="mock", cost_usd=0.0, degraded=False)
+
+        if self.primary is None:
+            return self._conservative_degraded("No live LLM provider configured", 0)
 
         cache_key = compute_prompt_hash(f"{url}\n{claim}", page_markdown[:6000])
         if self.cache is not None:
             cached = self.cache.get(cache_key)
             if cached is not None:
+                self._consecutive_degraded = False
                 return cached
 
+        attempts_counter = [0]
+        failure_summary = ""
         try:
-            verdict = self._call_with_backoff(self.primary, claim, page_markdown, url)
+            verdict = self._call_with_backoff(self.primary, claim, page_markdown, url, attempts_counter)
+            final = self._finalize_live_verdict(verdict, attempts_counter[0])
             if self.cache is not None:
-                self.cache.put(cache_key, verdict)
-            return verdict
+                self.cache.put(cache_key, final)
+            return final
+        except KillSwitchTriggered:
+            raise
+        except BudgetExceededError as exc:
+            self._check_cancelled("cancelled during budget exhaustion")
+            return self._conservative_degraded(str(exc), attempts_counter[0])
         except Exception as primary_exc:
-            self._record_switch("fallback_model", f"Primary failed: {primary_exc}")
+            self._check_cancelled("cancelled after primary failure")
+            failure_summary = f"Primary failed: {primary_exc}"
+            self._record_switch("fallback_model", failure_summary)
 
         if self.fallback is not None:
             try:
-                verdict = self._call_with_backoff(self.fallback, claim, page_markdown, url)
+                verdict = self._call_with_backoff(self.fallback, claim, page_markdown, url, attempts_counter)
+                final = self._finalize_live_verdict(verdict, attempts_counter[0])
                 if self.cache is not None:
-                    self.cache.put(cache_key, verdict)
-                return verdict
+                    self.cache.put(cache_key, final)
+                return final
+            except KillSwitchTriggered:
+                raise
+            except BudgetExceededError as exc:
+                self._check_cancelled("cancelled during budget exhaustion")
+                return self._conservative_degraded(str(exc), attempts_counter[0])
             except Exception as fb_exc:
-                self._record_switch("degraded_rule_based", f"Fallback failed: {fb_exc}")
+                self._check_cancelled("cancelled after fallback failure")
+                failure_summary = f"Fallback failed: {fb_exc}"
 
-        self._record_switch("degraded_rule_based", "Using deterministic rule-based verifier")
-        degraded_verdict = self.degraded.verify_claim(claim, page_markdown, url=url)
-        return LLMVerdict(
-            supports=degraded_verdict.supports,
-            confidence=degraded_verdict.confidence,
-            reason=f"Degraded rule-based: {degraded_verdict.reason}",
-            summary=degraded_verdict.summary,
-            model_used="rule-based-degraded",
-            tier="degraded-rule",
-        )
+        return self._conservative_degraded(failure_summary or "Primary and fallback failed", attempts_counter[0])

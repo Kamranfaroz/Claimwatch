@@ -1,11 +1,16 @@
-"""Tool-less OpenAI-compatible LLM adapter over httpx."""
+"""Tool-less OpenAI-compatible LLM adapter over httpx with usage extraction."""
 
 from __future__ import annotations
+
+from dataclasses import replace
+from typing import Callable
 
 import httpx
 
 from claimwatch.llm.base import LLMClient, LLMVerdict, validate_verdict_payload
 from claimwatch.llm.gemini import RateLimitOrTransientError, _SYSTEM_INSTRUCTION, _build_prompt
+from claimwatch.llm.pricing import BudgetExceededError, TokenUsage
+from claimwatch.safety.killswitch import KillSwitchTriggered
 from claimwatch.tools.rate_limit import parse_retry_after
 
 
@@ -19,18 +24,33 @@ class OpenAICompatLLMClient(LLMClient):
         model_name: str,
         *,
         http_client: httpx.Client | None = None,
+        timeout_seconds: float = 20.0,
+        on_attempt: Callable[[int], None] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model_name = model_name
-        self._http = http_client or httpx.Client(timeout=30.0)
+        self._http = http_client or httpx.Client(timeout=timeout_seconds)
         self._owns_http = http_client is None
+        self._on_attempt = on_attempt
 
     def close(self) -> None:
         if self._owns_http:
-            self._http.close()
+            try:
+                self._http.close()
+            except Exception:
+                pass
 
-    def _call_once(self, prompt: str) -> str:
+    def _call_once(
+        self,
+        prompt: str,
+        *,
+        on_attempt: Callable[[int], None] | None = None,
+    ) -> tuple[str, TokenUsage]:
+        hook = on_attempt or self._on_attempt
+        if hook is not None:
+            hook(len(prompt))
+
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -53,17 +73,44 @@ class OpenAICompatLLMClient(LLMClient):
             )
         resp.raise_for_status()
         data = resp.json()
-        return data["choices"][0]["message"]["content"]
+        content = data["choices"][0]["message"]["content"]
+        usage_raw = data.get("usage") or {}
+        usage = TokenUsage(
+            prompt_tokens=int(usage_raw.get("prompt_tokens") or 0),
+            output_tokens=int(usage_raw.get("completion_tokens") or 0),
+            thoughts_tokens=0,
+        )
+        return content, usage
 
-    def verify_claim(self, claim: str, page_markdown: str, *, url: str = "") -> LLMVerdict:
+    def verify_claim(
+        self,
+        claim: str,
+        page_markdown: str,
+        *,
+        url: str = "",
+        on_attempt: Callable[[int], None] | None = None,
+    ) -> LLMVerdict:
         prompt = _build_prompt(claim, page_markdown, url)
+        total_usage = TokenUsage()
+        attempts_made = 0
         last_err: Exception | None = None
         for attempt in range(2):
-            raw = self._call_once(
-                prompt if attempt == 0 else prompt + "\nReturn valid JSON only."
-            )
+            attempts_made += 1
+            call_prompt = prompt if attempt == 0 else prompt + "\nReturn valid JSON only."
+            raw, usage = self._call_once(call_prompt, on_attempt=on_attempt)
+            total_usage = total_usage.add(usage)
             try:
-                return validate_verdict_payload(raw, model_used=self.model_name, tier="openai-compat")
+                verdict = validate_verdict_payload(raw, model_used=self.model_name, tier="openai-compat")
+                return replace(
+                    verdict,
+                    prompt_tokens=total_usage.prompt_tokens,
+                    output_tokens=total_usage.output_tokens,
+                    thoughts_tokens=total_usage.thoughts_tokens,
+                    attempts=attempts_made,
+                    raw_response=raw[:1500],
+                )
+            except (BudgetExceededError, KillSwitchTriggered):
+                raise
             except ValueError as exc:
                 last_err = exc
         raise ValueError(f"OpenAI-compat returned invalid verdict JSON twice: {last_err}")

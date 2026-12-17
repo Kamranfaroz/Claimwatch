@@ -6,10 +6,12 @@ import os
 import xml.etree.ElementTree as ET
 from dataclasses import asdict
 from pathlib import Path
+from typing import Callable
 from urllib.parse import quote_plus
 
 import httpx
 
+from claimwatch.safety.killswitch import KillSwitchTriggered
 from claimwatch.safety.policy import validate_url
 from claimwatch.tools.keenable import SearchResult
 from claimwatch.tools.rate_limit import DiskWebCache, RateLimiter
@@ -29,6 +31,8 @@ class ScholarlyClient:
         mock_mode: bool = False,
         limiter: RateLimiter | None = None,
         http_client: httpx.Client | None = None,
+        timeout_seconds: float = 15.0,
+        is_cancelled: Callable[[], bool] | None = None,
     ) -> None:
         self.mock_mode = mock_mode
         env_crossref = os.environ.get("CLAIMWATCH_CROSSREF_API", "").strip()
@@ -38,8 +42,9 @@ class ScholarlyClient:
         self._use_stub = bool(env_crossref or env_arxiv)
         self.limiter = limiter or RateLimiter(max_per_second=5.0, max_per_hour=500)
         self.cache = DiskWebCache(cache_dir)
-        self._http = http_client or httpx.Client(timeout=15.0, headers={"User-Agent": USER_AGENT})
+        self._http = http_client or httpx.Client(timeout=timeout_seconds, headers={"User-Agent": USER_AGENT})
         self._owns_http = http_client is None
+        self._is_cancelled = is_cancelled
 
     def close(self) -> None:
         if self._owns_http:
@@ -76,7 +81,11 @@ class ScholarlyClient:
                 )
             self.cache.put("crossref", f"{rows}:{q}", [asdict(r) for r in results])
             return results
-        except Exception:
+        except KillSwitchTriggered:
+            raise
+        except Exception as exc:
+            if self._is_cancelled and self._is_cancelled():
+                raise KillSwitchTriggered("cancelled during CrossRef search") from exc
             return []
 
     def search_arxiv(self, query: str, *, max_results: int = 3) -> list[SearchResult]:
@@ -114,7 +123,11 @@ class ScholarlyClient:
                 )
             self.cache.put("arxiv", f"{max_results}:{q}", [asdict(r) for r in results])
             return results
-        except Exception:
+        except KillSwitchTriggered:
+            raise
+        except Exception as exc:
+            if self._is_cancelled and self._is_cancelled():
+                raise KillSwitchTriggered("cancelled during arXiv search") from exc
             return []
 
     def search_all(self, query: str, *, max_results: int = 3) -> list[SearchResult]:

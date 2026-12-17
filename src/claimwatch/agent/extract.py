@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
-_YAML_FRONTMATTER_RE = re.compile(r"\A---\r?\n[\s\S]*?\r?\n---(?:\r?\n|\Z)")
-_CODE_FENCE_RE = re.compile(r"```[\s\S]*?```", re.MULTILINE)
-_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
+from claimwatch.safety.firewall import _matches_conflict, _matches_override
+from claimwatch.safety.markdown_blocks import blank_spans, parse_markdown_blocks
+
 _INLINE_LINK_RE = re.compile(r'(?<!!)\[([^\]]+)\]\(([^)\s]+)(?:\s+(?:"[^"]*"|\'[^\']*\'))?\)')
+_INLINE_URL_RE = re.compile(r"(?:https?|ftp|file|javascript)://|javascript:", re.IGNORECASE)
 _REF_DEF_RE = re.compile(
     r'^\s*\[([^\]]+)\]:\s*(\S+)(?:\s+(?:"[^"]*"|\'[^\']*\'|\([^)]*\)))?\s*$',
     re.MULTILINE,
@@ -33,14 +35,14 @@ class ExtractedCitation:
 
 
 def _strip_comments_and_code(text: str) -> str:
-    """Replace YAML frontmatter, comments, and fenced code blocks with newlines preserving line numbers."""
-    def _blank(match: re.Match[str]) -> str:
-        return "\n" * match.group(0).count("\n")
-
-    cleaned = _YAML_FRONTMATTER_RE.sub(_blank, text)
-    cleaned = _CODE_FENCE_RE.sub(_blank, cleaned)
-    cleaned = _HTML_COMMENT_RE.sub(_blank, cleaned)
-    return cleaned
+    """Use the shared Markdown block parser to blank inert blocks and inline-code URLs/examples."""
+    parsed = parse_markdown_blocks(text, include_html_comments=True)
+    to_blank = list(parsed.inert_spans)
+    for sp in parsed.inline_code_spans:
+        norm = unicodedata.normalize("NFKC", sp.text)
+        if _INLINE_URL_RE.search(sp.text) or _matches_override(norm) or _matches_conflict(norm):
+            to_blank.append(sp)
+    return blank_spans(text, to_blank)
 
 
 def _clean_claim_sentence(line: str) -> str:

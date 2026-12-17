@@ -4,6 +4,11 @@ All notable changes to Claimwatch are documented in this file.
 
 ## [Unreleased]
 
+### Added (v0.2.1 Firewall Policy)
+- Shared stdlib Markdown block parser (`src/claimwatch/safety/markdown_blocks.py`) used across firewall, citation extractor, and LLM prompt builder.
+- `INJECTION_EXAMPLE` handling for plain-text attack phrases quoted inside closed code fences, inline code, or blockquotes of user notes (excluded from extraction, prompts, and reports without blocking other citations in the note).
+- Benign security-notes fixture corpus (`tests/fixtures/benign_security_notes/`) and parser-differential tests (`tests/test_firewall_policy.py`).
+
 ### Changed (v0.2.1 P0 - Tooling & XML hardening)
 - Moved `pytest` alongside `pytest-cov`, `markdown-it-py`, `hypothesis`, `ruff`, and `pyright` into `[project.optional-dependencies] dev` in `pyproject.toml`.
 - Switched arXiv Atom XML parsing in `src/claimwatch/tools/scholarly.py` from stdlib `xml.etree.ElementTree` to `defusedxml.ElementTree`.

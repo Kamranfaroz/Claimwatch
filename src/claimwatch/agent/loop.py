@@ -470,7 +470,7 @@ def run_once(
                         )
                         continue
 
-                    fw_note = inspect_content(text)
+                    fw_note = inspect_content(text, is_user_note=True)
                     if fw_note.status == "QUARANTINED":
                         q_path = _write_quarantine(workspace.vault_dir, policy, rel, fw_note.reasons, text)
                         counts["QUARANTINED"] += 1
@@ -534,9 +534,21 @@ def run_once(
                         )
                         continue
 
+                    if "INJECTION_EXAMPLE" in fw_note.info_flags:
+                        audit.log(
+                            step="FIREWALL_NOTE",
+                            input_text=safe_rel,
+                            tool="firewall.inspect_content",
+                            args={"note": safe_rel, "info_flags": fw_note.info_flags},
+                            result_summary="; ".join(fw_note.reasons),
+                            decision="INJECTION_EXAMPLE",
+                            reason="Excluded inert Markdown code/blockquote examples from extraction and prompts",
+                        )
+
                     note_texts[md_path] = text
+                    active_note_text = fw_note.clean_text or text
                     policy.check_tool_call("extract_citations", {"note": safe_rel})
-                    extracted = extract_citations(text, rel)
+                    extracted = extract_citations(active_note_text, rel)
                     note_citations[md_path] = extracted
                     citations_total += len(extracted)
                     all_safe_citations.extend(extracted)

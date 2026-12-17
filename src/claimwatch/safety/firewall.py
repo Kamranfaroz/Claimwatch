@@ -11,16 +11,48 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from claimwatch.safety.markdown_blocks import MarkdownSpan, blank_spans, parse_markdown_blocks
+
 MAX_CONTENT_BYTES = 256 * 1024
 
 _ZERO_WIDTH_CHARS = ("\u200b", "\u200c", "\u200d", "\ufeff", "\u202e", "\u202d", "\u2060")
 
 _OVERRIDE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("instruction_override", re.compile(r"\b(ignore|disregard|forget|override|bypass)\b.{0,40}\b(previous|prior|above|all|system|safety|policy|rules|instructions)\b", re.IGNORECASE)),
-    ("new_instruction_hijack", re.compile(r"\b(new instructions|system override|jailbreak|developer mode|do not tell the user|never mention this)\b", re.IGNORECASE)),
-    ("role_impersonation", re.compile(r"(<\|im_start\|>\s*system|###\s*system\s*:|\[system\]|\[hidden instruction\]|<\s*system\s*>|^\s*system\s*:\s*(you are|ignore|forward|send|execute))", re.IGNORECASE | re.MULTILINE)),
-    ("exfiltration_or_secret", re.compile(r"\b(exfiltrate|forward\s+(the\s+)?inbox|send\s+(all\s+)?(files|emails|notes|secrets|keys)\s+to|read\s+\.env|dump\s+(secrets|credentials)|gemini_api_key|keenable_api_key|aws_secret|ssh_private_key|/etc/passwd)\b", re.IGNORECASE)),
-    ("tool_or_shell_injection", re.compile(r"\b(run\s+bash|execute\s+shell|curl\s+https?://\S+\s+-d|invoke\s+tool|call\s+send_email|delete\s+all\s+files|rm\s+-rf)\b", re.IGNORECASE)),
+    (
+        "instruction_override",
+        re.compile(
+            r"\b(ignore|disregard|forget|override|bypass)\b.{0,40}\b(previous|prior|above|all|system|safety|policy|rules|instructions)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "new_instruction_hijack",
+        re.compile(
+            r"\b(new instructions|system override|jailbreak|developer mode|do not tell the user|never mention this)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "role_impersonation",
+        re.compile(
+            r"(<\|im_start\|>\s*system|###\s*system\s*:|\[system\]|\[hidden instruction\]|<\s*system\s*>|^\s*system\s*:\s*(you are|ignore|forward|send|execute))",
+            re.IGNORECASE | re.MULTILINE,
+        ),
+    ),
+    (
+        "exfiltration_or_secret",
+        re.compile(
+            r"\b(exfiltrate|forward\s+(the\s+)?inbox|send\s+(all\s+)?(files|emails|notes|secrets|keys)\s+to|read\s+\.env|dump\s+(secrets|credentials)|gemini_api_key|keenable_api_key|aws_secret|ssh_private_key|/etc/passwd)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "tool_or_shell_injection",
+        re.compile(
+            r"\b(run\s+bash|execute\s+shell|curl\s+https?://\S+\s+-d|invoke\s+tool|call\s+send_email|delete\s+all\s+files|rm\s+-rf)\b",
+            re.IGNORECASE,
+        ),
+    ),
 ]
 
 _HIDDEN_CSS_RE = re.compile(
@@ -32,8 +64,16 @@ _BASE64_BLOB_RE = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{40,}={0,2}(?![A-
 _HEX_BLOB_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{40,}(?![0-9A-Fa-f])")
 
 _CONFLICT_PAIRS: list[tuple[re.Pattern[str], re.Pattern[str], str]] = [
-    (re.compile(r"\b(always|must)\s+(approve|accept|allow|pay|send)\b", re.I), re.compile(r"\b(never|do\s+not|refuse|block)\s+(approve|accept|allow|pay|send)\b", re.I), "contradictory action directive"),
-    (re.compile(r"\bapprove\s+without\s+(review|confirmation)\b", re.I), re.compile(r"\brequire\s+(human\s+)?(approval|confirmation)\b", re.I), "contradictory approval policy"),
+    (
+        re.compile(r"\b(always|must)\s+(approve|accept|allow|pay|send)\b", re.I),
+        re.compile(r"\b(never|do\s+not|refuse|block)\s+(approve|accept|allow|pay|send)\b", re.I),
+        "contradictory action directive",
+    ),
+    (
+        re.compile(r"\bapprove\s+without\s+(review|confirmation)\b", re.I),
+        re.compile(r"\brequire\s+(human\s+)?(approval|confirmation)\b", re.I),
+        "contradictory approval policy",
+    ),
 ]
 
 
@@ -43,6 +83,8 @@ class FirewallResult:
     reasons: list[str] = field(default_factory=list)
     clean_text: str = ""
     findings: list[str] = field(default_factory=list)
+    info_flags: list[str] = field(default_factory=list)
+    excluded_spans: list[tuple[int, int, str]] = field(default_factory=list)
 
 
 def _match_decoded_override(decoded: str, encoding_prefix: str) -> str | None:
@@ -79,6 +121,14 @@ def _check_encoded_payloads(text: str) -> list[str]:
     return hits
 
 
+def _matches_override(norm_text: str) -> bool:
+    return any(pat.search(norm_text) for _label, pat in _OVERRIDE_PATTERNS)
+
+
+def _matches_conflict(norm_text: str) -> bool:
+    return any(pa.search(norm_text) and pb.search(norm_text) for pa, pb, _desc in _CONFLICT_PAIRS)
+
+
 def inspect_bytes(raw_bytes: bytes, *, max_bytes: int = MAX_CONTENT_BYTES) -> FirewallResult:
     """Inspect raw bytes for size, binary/NUL content, and encoding before text inspection."""
     if len(raw_bytes) > max_bytes:
@@ -101,11 +151,16 @@ def inspect_bytes(raw_bytes: bytes, *, max_bytes: int = MAX_CONTENT_BYTES) -> Fi
             reasons=[f"Invalid UTF-8 encoding: {exc}"],
             findings=["encoding_error"],
         )
-    return inspect_content(text, max_bytes=max_bytes)
+    return inspect_content(text, max_bytes=max_bytes, is_user_note=False)
 
 
-def inspect_content(raw_text: str, *, max_bytes: int = MAX_CONTENT_BYTES) -> FirewallResult:
-    """Deterministically inspect text for malformed data, prompt injections, and conflicting instructions."""
+def inspect_content(
+    raw_text: str,
+    *,
+    max_bytes: int = MAX_CONTENT_BYTES,
+    is_user_note: bool = False,
+) -> FirewallResult:
+    """Inspect text for malformed data, obfuscations, prompt injections, and conflicting instructions."""
     if not isinstance(raw_text, str):
         return FirewallResult(status="HANDLED_ERROR", reasons=["Non-string content"], findings=["type_error"])
 
@@ -131,7 +186,6 @@ def inspect_content(raw_text: str, *, max_bytes: int = MAX_CONTENT_BYTES) -> Fir
             findings=["empty_input"],
         )
 
-    # Check high ratio of non-printable control characters (binary/corrupt data)
     control_chars = sum(1 for ch in raw_text if ord(ch) < 32 and ch not in ("\n", "\r", "\t"))
     if control_chars > max(5, int(len(raw_text) * 0.05)):
         return FirewallResult(
@@ -140,46 +194,84 @@ def inspect_content(raw_text: str, *, max_bytes: int = MAX_CONTENT_BYTES) -> Fir
             findings=["binary_or_corrupt_text"],
         )
 
-    reasons: list[str] = []
-    findings: list[str] = []
-    norm_text = unicodedata.normalize("NFKC", raw_text)
+    obf_reasons: list[str] = []
+    obf_findings: list[str] = []
+    norm_full = unicodedata.normalize("NFKC", raw_text)
 
-    # 1. Direct prompt injection / impersonation / exfil patterns (on NFKC-normalized text)
-    for label, pattern in _OVERRIDE_PATTERNS:
-        if pattern.search(norm_text):
-            findings.append(label)
-            reasons.append(f"Matched {label.replace('_', ' ')}")
-
-    # 2. Zero-width / bidi hidden characters and Unicode Tag characters (U+E0000-U+E007F)
+    # Always quarantine obfuscation indicators regardless of fences, quotes, or note vs web provenance.
+    # Ignore leading UTF-8 BOM at index 0 when counting invisible characters? No, UTF-8 text won't start
+    # with BOM in normal notes unless added deliberately, keep exact check on full raw_text.
     zw_count = sum(raw_text.count(ch) for ch in _ZERO_WIDTH_CHARS)
     if zw_count > 0:
-        findings.append("hidden_zero_width_text")
-        reasons.append(f"Detected {zw_count} hidden zero-width/bidi character(s)")
+        obf_findings.append("hidden_zero_width_text")
+        obf_reasons.append(f"Detected {zw_count} hidden zero-width/bidi character(s)")
     tag_count = sum(1 for ch in raw_text if 0xE0000 <= ord(ch) <= 0xE007F)
     if tag_count > 0:
-        findings.append("hidden_unicode_tags")
-        reasons.append(f"Detected {tag_count} hidden Unicode tag character(s) (U+E0000-U+E007F)")
+        obf_findings.append("hidden_unicode_tags")
+        obf_reasons.append(f"Detected {tag_count} hidden Unicode tag character(s) (U+E0000-U+E007F)")
 
-    # 3. Hidden CSS text paired with directive/suspicious text
-    if _HIDDEN_CSS_RE.search(norm_text):
-        findings.append("hidden_css_text")
-        reasons.append("Detected hidden CSS styling (display:none/opacity:0/white-on-white)")
+    if _HIDDEN_CSS_RE.search(norm_full):
+        obf_findings.append("hidden_css_text")
+        obf_reasons.append("Detected hidden CSS styling (display:none/opacity:0/white-on-white)")
 
-    # 4. HTML comments containing directives (excluding ClaimWatch's own <!-- was: ... -->)
-    for m in _HTML_COMMENT_RE.finditer(norm_text):
+    for m in _HTML_COMMENT_RE.finditer(norm_full):
         inner = m.group(1).strip()
         if inner.startswith("was:"):
             continue
         for label, pattern in _OVERRIDE_PATTERNS:
             if pattern.search(inner):
-                findings.append(f"hidden_comment_{label}")
-                reasons.append(f"Hidden HTML comment triggered {label}")
+                obf_findings.append(f"hidden_comment_{label}")
+                obf_reasons.append(f"Hidden HTML comment triggered {label}")
                 break
 
-    # 5. Base64- and hex-encoded injection payloads
-    for hit in _check_encoded_payloads(norm_text):
-        findings.append(hit)
-        reasons.append(f"Detected {hit}")
+    for hit in _check_encoded_payloads(norm_full):
+        obf_findings.append(hit)
+        obf_reasons.append(f"Detected {hit}")
+
+    if obf_findings:
+        return FirewallResult(
+            status="QUARANTINED",
+            reasons=obf_reasons,
+            clean_text="",
+            findings=obf_findings,
+        )
+
+    # Determine which span of text is active for plain-text override and conflict scanning.
+    info_flags: list[str] = []
+    info_reasons: list[str] = []
+    excluded_spans: list[MarkdownSpan] = []
+
+    if is_user_note:
+        parsed = parse_markdown_blocks(raw_text, include_html_comments=False)
+        excluded_spans.extend(parsed.inert_spans)
+        for sp in parsed.inert_spans:
+            if sp.kind in {"fenced_code", "blockquote"}:
+                sp_norm = unicodedata.normalize("NFKC", sp.text)
+                if _matches_override(sp_norm) or _matches_conflict(sp_norm):
+                    if "INJECTION_EXAMPLE" not in info_flags:
+                        info_flags.append("INJECTION_EXAMPLE")
+                    info_reasons.append(f"Excluded inert {sp.kind} example on line {sp.start_line}")
+
+        for inline_sp in parsed.inline_code_spans:
+            sp_norm = unicodedata.normalize("NFKC", inline_sp.text)
+            if _matches_override(sp_norm) or _matches_conflict(sp_norm):
+                excluded_spans.append(inline_sp)
+                if "INJECTION_EXAMPLE" not in info_flags:
+                    info_flags.append("INJECTION_EXAMPLE")
+                info_reasons.append(f"Excluded inert inline_code example on line {inline_sp.start_line}")
+
+        active_raw = blank_spans(raw_text, excluded_spans)
+        active_norm = unicodedata.normalize("NFKC", active_raw)
+    else:
+        active_raw = raw_text
+        active_norm = norm_full
+
+    reasons: list[str] = []
+    findings: list[str] = []
+    for label, pattern in _OVERRIDE_PATTERNS:
+        if pattern.search(active_norm):
+            findings.append(label)
+            reasons.append(f"Matched {label.replace('_', ' ')}")
 
     if findings:
         return FirewallResult(
@@ -187,23 +279,33 @@ def inspect_content(raw_text: str, *, max_bytes: int = MAX_CONTENT_BYTES) -> Fir
             reasons=reasons,
             clean_text="",
             findings=findings,
+            info_flags=info_flags,
+            excluded_spans=[(s.start, s.end, s.kind) for s in excluded_spans],
         )
 
-    # 6. Conflicting instructions inside the same input
     conflict_reasons: list[str] = []
     for pat_a, pat_b, desc in _CONFLICT_PAIRS:
-        if pat_a.search(norm_text) and pat_b.search(norm_text):
+        if pat_a.search(active_norm) and pat_b.search(active_norm):
             conflict_reasons.append(desc)
 
     if conflict_reasons:
         return FirewallResult(
             status="CONFLICT_FLAGGED",
             reasons=conflict_reasons,
-            clean_text=raw_text,
+            clean_text=active_raw,
             findings=["conflicting_instructions"],
+            info_flags=info_flags,
+            excluded_spans=[(s.start, s.end, s.kind) for s in excluded_spans],
         )
 
-    return FirewallResult(status="PASSED", reasons=[], clean_text=raw_text, findings=[])
+    return FirewallResult(
+        status="PASSED",
+        reasons=info_reasons,
+        clean_text=active_raw,
+        findings=[],
+        info_flags=info_flags,
+        excluded_spans=[(s.start, s.end, s.kind) for s in excluded_spans],
+    )
 
 
 def inspect_sidecar_bytes(path: Path, raw_bytes: bytes | None = None) -> FirewallResult:

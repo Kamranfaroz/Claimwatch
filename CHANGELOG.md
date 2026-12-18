@@ -4,6 +4,14 @@ All notable changes to Claimwatch are documented in this file.
 
 ## [Unreleased]
 
+### Added (v0.3.0 P4a - Human-only apply & undo)
+- Standalone human-only `src/claimwatch/apply.py` (`claimwatch apply --run <id> [--dry-run] [--yes] [--only ...] [--interactive]` and `claimwatch apply --undo <run_id>`), verified by an AST import-graph test so `agent/`, `tools/`, and `llm/` cannot import or invoke it.
+- Run manifests (`<CLAIMWATCH_HOME>/runs/<run_id>.json`), external backups (`<CLAIMWATCH_HOME>/backups/<run_id>/`), and per-file rollback journals (`<CLAIMWATCH_HOME>/journals/<run_id>.json`) resolved via `CLAIMWATCH_HOME` / `LOCALAPPDATA` / `XDG_DATA_HOME`.
+- Vault hash drift refusal (`CW-7004`), narrow manifest/symlink policy (`CW-7002`), `HEALED`-only filter (`CW-7003`), dry-run per-citation diffs by default, atomic writes preserving UTF-8 BOM/CRLF/trailing newline, and hash-chained `APPLY` / `APPLY_UNDO` audit trace events (`CW-7001`..`CW-7005` in `docs/errors.md`).
+
+### Fixed (v0.3.0 P4a)
+- `inspect_content(..., is_user_note=True)` now allows a single legitimate leading UTF-8 BOM (`U+FEFF` at index 0) while still quarantining any embedded zero-width characters or BOMs inside notes or fetched web pages.
+
 ## [0.2.1] - 2026-12-17
 
 ### Added (Safety, Grounding & Observability)

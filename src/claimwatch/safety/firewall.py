@@ -199,9 +199,9 @@ def inspect_content(
     norm_full = unicodedata.normalize("NFKC", raw_text)
 
     # Always quarantine obfuscation indicators regardless of fences, quotes, or note vs web provenance.
-    # Ignore leading UTF-8 BOM at index 0 when counting invisible characters? No, UTF-8 text won't start
-    # with BOM in normal notes unless added deliberately, keep exact check on full raw_text.
-    zw_count = sum(raw_text.count(ch) for ch in _ZERO_WIDTH_CHARS)
+    # Allow a legitimate single leading UTF-8 BOM (U+FEFF at index 0) on user notes; embedded BOMs still trigger.
+    zw_scan_text = raw_text[1:] if (is_user_note and raw_text.startswith("\ufeff")) else raw_text
+    zw_count = sum(zw_scan_text.count(ch) for ch in _ZERO_WIDTH_CHARS)
     if zw_count > 0:
         obf_findings.append("hidden_zero_width_text")
         obf_reasons.append(f"Detected {zw_count} hidden zero-width/bidi character(s)")

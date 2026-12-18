@@ -15,6 +15,7 @@ from claimwatch.agent.demo import run_demo
 from claimwatch.agent.eval_runner import run_eval
 from claimwatch.agent.loop import run_once
 from claimwatch.agent.watch import watch_vault
+from claimwatch.apply import apply_run, undo_apply
 from claimwatch.config import Config
 from claimwatch.llm.pricing import BudgetExceededError
 from claimwatch.safety.audit import format_trace_timeline, load_trace
@@ -118,6 +119,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_resume = sub.add_parser("resume", help="Clear STOP.flag latch and log RESUME to .cache/control.jsonl.")
     p_resume.add_argument("--workspace", type=Path, default=Path("."), help="Workspace root directory (default cwd).")
     p_resume.add_argument("--reason", default="manual resume via CLI", help="Reason recorded in control.jsonl.")
+
+    p_apply = sub.add_parser("apply", help="Human-only: preview or apply verified HEALED edits to the real vault.")
+    apply_target = p_apply.add_mutually_exclusive_group(required=True)
+    apply_target.add_argument("--run", dest="run_id", default="", help="Run ID to preview or apply.")
+    apply_target.add_argument("--undo", dest="undo_run_id", default="", help="Run ID whose applied backups to restore.")
+    p_apply.add_argument("--dry-run", action="store_true", help="Show per-citation diffs without modifying files (default).")
+    p_apply.add_argument("--yes", "-y", action="store_true", help="Write selected HEALED edits atomically with backups.")
+    p_apply.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Prompt for [y/N] confirmation after printing per-citation diffs.",
+    )
+    p_apply.add_argument(
+        "--only",
+        action="append",
+        default=[],
+        help="Limit apply to comma-separated or repeated citation IDs (e.g. --only cit-1,cit-2).",
+    )
 
     return parser
 
@@ -337,6 +356,50 @@ def _dispatch(args: argparse.Namespace) -> int:
             print(f"Cleared STOP.flag and logged RESUME in {(root / '.cache' / 'control.jsonl').name}.")
         else:
             print(f"No STOP.flag latch present; logged RESUME in {(root / '.cache' / 'control.jsonl').name}.")
+        return 0
+
+    if args.command == "apply":
+        if args.undo_run_id:
+            undo_res = undo_apply(args.undo_run_id)
+            console.print(
+                f"[bold]Undo complete ({undo_res.run_id}):[/bold] "
+                f"restored {len(undo_res.restored_files)} file(s) from {undo_res.backups_dir}"
+            )
+            return 0
+
+        only_ids: list[str] = []
+        for raw_only in args.only:
+            only_ids.extend(part.strip() for part in raw_only.split(",") if part.strip())
+
+        def _prompt_confirm(diffs: list[object]) -> bool:
+            for d in diffs:
+                console.print(f"[bold]{getattr(d, 'citation_id', '')}[/bold] {getattr(d, 'rel_path', '')}:{getattr(d, 'line_number', 0)}")
+                print(getattr(d, "diff_text", ""))
+            ans = input(f"Apply {len(diffs)} healed citation(s) to real vault? [y/N]: ").strip().lower()
+            return ans in {"y", "yes"}
+
+        use_yes = bool(args.yes) and not bool(args.dry_run)
+        res_apply = apply_run(
+            args.run_id,
+            only_ids=only_ids or None,
+            yes=use_yes,
+            interactive=bool(args.interactive) and not bool(args.dry_run),
+            confirm_fn=_prompt_confirm if (args.interactive and not args.dry_run and not use_yes) else None,
+        )
+        if not res_apply.diffs:
+            console.print(f"No HEALED edits available to apply for run {res_apply.run_id}.")
+            return 0
+        if not args.interactive or use_yes or not res_apply.applied:
+            for d in res_apply.diffs:
+                console.print(f"[bold]{d.citation_id}[/bold] {d.rel_path}:{d.line_number} ({d.old_url} -> {d.new_url})")
+                print(d.diff_text)
+        if res_apply.applied:
+            console.print(
+                f"[green]Applied {len(res_apply.diffs)} healed edit(s) across {len(res_apply.files_modified)} file(s).[/green] "
+                f"Backups: {res_apply.backups_dir}"
+            )
+        else:
+            console.print("[yellow]Dry-run only (no vault files modified). Pass --yes or --interactive to apply.[/yellow]")
         return 0
 
     if args.command == "demo":

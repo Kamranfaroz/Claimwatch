@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,6 +60,20 @@ def _opt_float_env(env: dict[str, str], name: str) -> float | None:
         return None
 
 
+def get_claimwatch_home() -> Path:
+    """Resolve human-only state/backup directory via CLAIMWATCH_HOME, LOCALAPPDATA, or XDG_DATA_HOME."""
+    override = os.environ.get("CLAIMWATCH_HOME", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA", "").strip()
+        root = Path(base).expanduser() if base else (Path.home() / "AppData" / "Local")
+        return (root / "ClaimWatch").resolve()
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    root = Path(xdg).expanduser() if xdg else (Path.home() / ".local" / "share")
+    return (root / "claimwatch").resolve()
+
+
 @dataclass(frozen=True)
 class Config:
     project_root: Path
@@ -82,6 +97,11 @@ class Config:
     input_cost_per_1m_usd: float | None = None
     output_cost_per_1m_usd: float | None = None
     audit_fsync: str = "always"
+    home_dir: Path | None = None
+
+    @property
+    def effective_home_dir(self) -> Path:
+        return self.home_dir.resolve() if self.home_dir is not None else get_claimwatch_home()
 
     @property
     def has_gemini_key(self) -> bool:

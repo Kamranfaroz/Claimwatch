@@ -113,6 +113,36 @@ ERROR_CATALOG: tuple[ErrorSpec, ...] = (
         hint="Verify provider keys/credits or pass `--mock` to test offline.",
     ),
     ErrorSpec(
+        code="CW-7001",
+        title="Run manifest not found for apply or undo",
+        category="apply",
+        hint="Verify the run ID exists under `CLAIMWATCH_HOME/runs/` before running `claimwatch apply`.",
+    ),
+    ErrorSpec(
+        code="CW-7002",
+        title="Unsafe symlink or out-of-vault target refused during apply",
+        category="apply",
+        hint="Remove symlinks or paths outside the manifest's vault root; `apply` only touches real files listed in the run manifest.",
+    ),
+    ErrorSpec(
+        code="CW-7003",
+        title="Invalid or non-HEALED citation selection for apply",
+        category="apply",
+        hint="Only `HEALED` citation IDs from the run manifest may be passed to `--only`; `NEEDS_REVIEW`, `CONFLICT`, `QUARANTINED`, and `ERROR` items are never applied.",
+    ),
+    ErrorSpec(
+        code="CW-7004",
+        title="Vault file modified since run (drift detected)",
+        category="apply",
+        hint="Re-run `claimwatch run` on the updated vault before applying changes.",
+    ),
+    ErrorSpec(
+        code="CW-7005",
+        title="No backup found to undo run apply",
+        category="apply",
+        hint="Only runs where `claimwatch apply --yes` wrote backups under `CLAIMWATCH_HOME/backups/` can be undone.",
+    ),
+    ErrorSpec(
         code="CW-9000",
         title="Unexpected internal error",
         category="internal",

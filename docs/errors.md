@@ -18,4 +18,9 @@ Every error code below maps directly to `src/claimwatch/safety/errors.py`. Regen
 | `CW-5001` | replay | Deterministic replay mismatch | Verify the cassette matches the trace run and no recorded outcome step diverged. |
 | `CW-5002` | audit | Audit or control ledger integrity error | Verify filesystem permissions and check `traces/*.jsonl` and `.cache/control.jsonl` chains. |
 | `CW-6001` | provider | External provider authentication, quota, or availability error | Verify provider keys/credits or pass `--mock` to test offline. |
+| `CW-7001` | apply | Run manifest not found for apply or undo | Verify the run ID exists under `CLAIMWATCH_HOME/runs/` before running `claimwatch apply`. |
+| `CW-7002` | apply | Unsafe symlink or out-of-vault target refused during apply | Remove symlinks or paths outside the manifest's vault root; `apply` only touches real files listed in the run manifest. |
+| `CW-7003` | apply | Invalid or non-HEALED citation selection for apply | Only `HEALED` citation IDs from the run manifest may be passed to `--only`; `NEEDS_REVIEW`, `CONFLICT`, `QUARANTINED`, and `ERROR` items are never applied. |
+| `CW-7004` | apply | Vault file modified since run (drift detected) | Re-run `claimwatch run` on the updated vault before applying changes. |
+| `CW-7005` | apply | No backup found to undo run apply | Only runs where `claimwatch apply --yes` wrote backups under `CLAIMWATCH_HOME/backups/` can be undone. |
 | `CW-9000` | internal | Unexpected internal error | Check the scrubbed crash log written under `traces/` or re-run with `--debug`. |

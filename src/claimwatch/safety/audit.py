@@ -60,6 +60,8 @@ _CRITICAL_FSYNC_STEPS: frozenset[str] = frozenset(
         "FIREWALL_PAGE",
         "FIREWALL_CANDIDATE",
         "HEAL",
+        "APPLY",
+        "APPLY_UNDO",
         "REPORT",
     }
 )
@@ -75,15 +77,23 @@ class AuditLogger:
         mock_mode: bool,
         run_id: str,
         fsync_mode: str = "always",
+        trace_path_override: Path | None = None,
+        resume_existing: bool = False,
     ) -> None:
         self.traces_dir = traces_dir
         self.mock_mode = mock_mode
         self.run_id = run_id
         self.fsync_mode = fsync_mode if fsync_mode in {"always", "critical"} else "always"
         prefix = "mock" if mock_mode else "live"
-        self.trace_path = self.traces_dir / f"{prefix}-{run_id}.jsonl"
+        self.trace_path = trace_path_override or (self.traces_dir / f"{prefix}-{run_id}.jsonl")
         self.traces_dir.mkdir(parents=True, exist_ok=True)
         self._head_hash = _genesis_hash(run_id)
+        if resume_existing and self.trace_path.is_file():
+            existing = load_trace(self.trace_path)
+            if existing:
+                last_hash = str(existing[-1].get("event_hash") or "")
+                if last_hash:
+                    self._head_hash = last_hash
         self._healthy = True
         self._lock = threading.Lock()
 

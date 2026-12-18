@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
+import tempfile
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -119,6 +122,49 @@ def _write_archive(
     header = f"<!-- archived_from: {url} -->\n# {title or url}\n\n"
     a_path.write_text(header + clean_markdown, encoding="utf-8")
     return a_path
+
+
+def _write_run_manifest_atomic(manifest_path: Path, payload: dict[str, Any]) -> None:
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".manifest_", suffix=".tmp", dir=str(manifest_path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write((json.dumps(payload, indent=2) + "\n").encode("utf-8"))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, manifest_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _snapshot_vault_manifest_files(source_vault: Path, scanned_files: list[Path], workdir_vault: Path) -> dict[str, dict[str, Any]]:
+    files_meta: dict[str, dict[str, Any]] = {}
+    resolved_root = source_vault.resolve()
+    for work_file in scanned_files:
+        rel = work_file.relative_to(workdir_vault).as_posix()
+        real_file = source_vault / rel
+        is_sym = False
+        cur = resolved_root
+        for part in Path(rel).parts:
+            cur = cur / part
+            if cur.is_symlink():
+                is_sym = True
+                break
+        if real_file.is_file() and not is_sym:
+            raw = real_file.read_bytes()
+            sha = hashlib.sha256(raw).hexdigest()
+            size = len(raw)
+        else:
+            sha = ""
+            size = 0
+        files_meta[rel] = {
+            "sha256": sha,
+            "size": size,
+            "symlink": is_sym,
+        }
+    return files_meta
 
 
 def _format_evidence_cell(grounding: GroundingResult | None) -> str:
@@ -283,6 +329,17 @@ def run_once(
     md_files: list[Path] = []
     sidecar_files: list[Path] = []
     report_rows: list[str] = []
+    manifest_edits: list[dict[str, Any]] = []
+    manifest_path = config.effective_home_dir / "runs" / f"{run_id}.json"
+    manifest_payload: dict[str, Any] = {
+        "run_id": run_id,
+        "vault_dir": str(vault_path.resolve()),
+        "traces_dir": str(config.traces_dir.resolve()),
+        "trace_path": str(audit.trace_path.resolve()),
+        "mock_mode": config.mock_mode,
+        "files": {},
+        "proposed_edits": [],
+    }
     report_path = config.workdir_root / f"run-{run_id}" / "vault" / "VERIFICATION_REPORT.md"
 
     def _budget_totals() -> tuple[int, int, int, float, bool, str]:
@@ -358,6 +415,16 @@ def run_once(
                     include_sidecars=include_sidecars,
                 )
                 all_scanned_files = [*md_files, *sidecar_files]
+                manifest_payload["heal_branch"] = workspace.heal_branch
+                manifest_payload["files"] = _snapshot_vault_manifest_files(
+                    vault_path,
+                    all_scanned_files,
+                    workspace.vault_dir,
+                )
+                try:
+                    _write_run_manifest_atomic(manifest_path, manifest_payload)
+                except OSError:
+                    pass
                 if cassette is not None:
                     cassette.record_vault_snapshot(workspace.vault_dir, all_scanned_files)
                     cassette.record_run_metadata(
@@ -797,6 +864,7 @@ def run_once(
                             last_verdict: LLMVerdict | None = None
                             last_resp_hash = fetch_hash
                             evidence_grounding: GroundingResult | None = None
+                            healed_url: str | None = None
 
                             if page.ok:
                                 monitor.update(current_step="FIREWALL_PAGE")
@@ -987,6 +1055,22 @@ def run_once(
                             report_rows.append(
                                 f"| `{safe_rel}` | {cit.line_number} | {claim_preview} | {url_clean} | {status} | {evidence_clean} | {reason_clean} |"
                             )
+                            manifest_edits.append(
+                                {
+                                    "citation_id": f"cit-{len(manifest_edits) + 1}",
+                                    "rel_path": rel,
+                                    "line_number": cit.line_number,
+                                    "claim": sanitize_report_cell(cit.claim, max_len=140),
+                                    "old_url": cit.url,
+                                    "new_url": healed_url or "",
+                                    "status": status if (note_path not in non_rewritable_paths or status != "HEALED") else "NEEDS_REVIEW",
+                                    "evidence_span": (
+                                        sanitize_report_cell(evidence_grounding.evidence_span, max_len=140)
+                                        if evidence_grounding is not None and evidence_grounding.ok
+                                        else ""
+                                    ),
+                                }
+                            )
                             err_sig = (
                                 reason
                                 if status == "ERROR"
@@ -1078,6 +1162,13 @@ def run_once(
                 report_path = workspace.vault_dir / "VERIFICATION_REPORT.md"
                 policy.check_tool_call("report_write", {"path": report_path})
                 report_path.write_text("\n".join(report_lines) + "\n", encoding="utf-8")
+                manifest_payload["report_path"] = str(report_path.resolve())
+                manifest_payload["halted_reason"] = halted_reason
+                manifest_payload["proposed_edits"] = manifest_edits
+                try:
+                    _write_run_manifest_atomic(manifest_path, manifest_payload)
+                except OSError:
+                    pass
                 policy.check_git_action(repo_dir=workspace.vault_dir, branch_name=workspace.heal_branch, action="commit")
                 if not halted_reason:
                     workspace.commit_changes(f"ClaimWatch verification report ({run_id})")

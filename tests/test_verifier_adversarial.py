@@ -226,7 +226,7 @@ def test_live_gemini_semantic_traps_with_isolated_cache(tmp_path: Path) -> None:
         cfg.model_name,
         timeout_seconds=cfg.http_timeout_seconds,
     )
-    router = ResilientLLMRouter(primary=primary, fallback=None, mock_mode=False)
+    router = ResilientLLMRouter(primary=primary, fallback=None, mock_mode=False, max_429_retries=1)
     try:
         # 0. Positive grounded claim must pass and cite a verbatim quote on tier == "gemini"
         pos_page = "PEP 517 defines a build-system interface via pyproject.toml and removes the need for setup.py."

@@ -14,7 +14,7 @@ from claimwatch.ui.monitor import LiveMonitor
 def test_config_auto_mock_without_keys(tmp_path: Path) -> None:
     cfg = Config.load(project_root=tmp_path, env_override={"GEMINI_API_KEY": "", "LLM_API_KEY": ""})
     assert cfg.mock_mode is True
-    assert cfg.model_name == "gemini-3.8-flash"
+    assert cfg.model_name == "gemini-2.5-flash"
     assert cfg.fallback_model == "gemini-3.5-flash-lite"
 
 

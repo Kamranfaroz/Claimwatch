@@ -132,7 +132,7 @@ class Config:
             traces_dir=root / "traces",
             fixtures_dir=root / "fixtures",
             cache_dir=root / ".cache",
-            model_name=merged.get("MODEL_NAME", "").strip() or "gemini-3.8-flash",
+            model_name=merged.get("MODEL_NAME", "").strip() or "gemini-2.5-flash",
             fallback_model=merged.get("FALLBACK_MODEL", "").strip() or "gemini-3.5-flash-lite",
             gemini_api_key=gemini_key,
             llm_base_url=llm_base_url,

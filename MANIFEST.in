@@ -1,0 +1,4 @@
+include LICENSE README.md CHANGELOG.md SECURITY.md THREAT_MODEL.md .env.example
+recursive-include sample_vault *.md
+recursive-include fixtures *.json
+recursive-include src/claimwatch/data *.json *.md

@@ -1,0 +1,16 @@
+{
+  "pathlib": [
+    {
+      "title": "pathlib — Object-oriented filesystem paths — Python 3 documentation",
+      "url": "https://docs.python.org/3/library/pathlib.html",
+      "snippet": "The pathlib module provides object-oriented filesystem path classes PurePath and Path across POSIX and Windows."
+    }
+  ],
+  "transformer": [
+    {
+      "title": "Attention Is All You Need",
+      "url": "https://arxiv.org/abs/1706.03762",
+      "snippet": "Vaswani et al. introduced the Transformer architecture relying on self-attention mechanisms without recurrence."
+    }
+  ]
+}

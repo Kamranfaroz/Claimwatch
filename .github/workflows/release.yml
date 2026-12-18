@@ -1,0 +1,102 @@
+name: Release (GitHub Only)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Optional tag override for dry-run build"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    name: Build sdist/wheel, twine check, clean-venv smoke & SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install build, twine, and cyclonedx-bom
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "build>=1.2.2" "twine>=5.1.1" "cyclonedx-bom>=4.5.0"
+
+      - name: Build sdist and wheel
+        run: python -m build
+
+      - name: Check distribution metadata with twine
+        run: twine check dist/*
+
+      - name: Smoke test wheel inside clean isolated venv outside repo
+        run: |
+          WHEEL_PATH=$(ls "$PWD"/dist/claimwatch-*.whl | head -n 1)
+          TEMP_VENV=$(mktemp -d)/venv
+          TEMP_CWD=$(mktemp -d)
+          python -m venv "$TEMP_VENV"
+          "$TEMP_VENV/bin/python" -m pip install --upgrade pip
+          "$TEMP_VENV/bin/python" -m pip install "$WHEEL_PATH"
+          "$TEMP_VENV/bin/claimwatch" --version
+          (cd "$TEMP_CWD" && "$TEMP_VENV/bin/claimwatch" demo --mock --quiet)
+
+      - name: Generate CycloneDX SBOM
+        run: |
+          SBOM_VENV=$(mktemp -d)/sbom-venv
+          WHEEL_PATH=$(ls "$PWD"/dist/claimwatch-*.whl | head -n 1)
+          python -m venv "$SBOM_VENV"
+          "$SBOM_VENV/bin/python" -m pip install "$WHEEL_PATH" "cyclonedx-bom>=4.5.0"
+          "$SBOM_VENV/bin/cyclonedx-py" environment --of JSON -o dist/sbom.cdx.json
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          python - <<'PY' > dist/RELEASE_NOTES.md
+          import os, re
+          from pathlib import Path
+          tag = os.environ.get("GITHUB_REF_NAME", "")
+          ver = tag.lstrip("v")
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pat = re.compile(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", re.M | re.S)
+          m = pat.search(text)
+          body = m.group(1).strip() if m else f"Release `{tag}` artifacts."
+          print(body)
+          PY
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: claimwatch-dist
+          path: dist/*
+
+  github-release:
+    name: Attach artifacts to GitHub Release (no PyPI publish)
+    needs: build-and-verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: claimwatch-dist
+          path: dist
+
+      - name: Publish GitHub Release from CHANGELOG
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG_NAME" dist/*.whl dist/*.tar.gz dist/sbom.cdx.json \
+            --title "ClaimWatch $TAG_NAME" \
+            --notes-file dist/RELEASE_NOTES.md

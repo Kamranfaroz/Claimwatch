@@ -4,6 +4,16 @@ All notable changes to Claimwatch are documented in this file.
 
 ## [Unreleased]
 
+### Added (v0.4.0 P5d - Packaging, package data & GitHub Release workflow)
+- Bundled `src/claimwatch/data/fixtures/` and `src/claimwatch/data/sample_vault/` via `[tool.setuptools.package-data]` and `MANIFEST.in`, with `importlib.resources` fallbacks (`resolve_fixtures_dir`, `resolve_sample_vault_dir` in `src/claimwatch/config.py`) wired into `demo.py`, `cli.py`, and `redteam/runner.py`.
+- Added `claimwatch --version` (`src/claimwatch/__init__.py` & `cli.py`), `build` and `twine` dev extras in `pyproject.toml`, `.github/workflows/release.yml` (sdist/wheel build, `twine check`, isolated clean-venv wheel smoke test, CycloneDX SBOM, and GitHub Release attachment from `CHANGELOG.md` with no PyPI publish), and `tests/test_p5d_packaging.py`.
+
+### Added (v0.4.0 P5c - Security docs, templates, README refresh & demo script)
+- Added [THREAT_MODEL.md](THREAT_MODEL.md) (assets, trust boundaries, attacker capabilities, mitigations, residual risks, non-goals), [SECURITY.md](SECURITY.md), and [CONTRIBUTING.md](CONTRIBUTING.md).
+- Added GitHub issue templates (`.github/ISSUE_TEMPLATE/bug_report.md`, `.github/ISSUE_TEMPLATE/feature_request.md`) and `.github/PULL_REQUEST_TEMPLATE.md`.
+- Added reproducible 60-second recording guide [scripts/demo_script.md](scripts/demo_script.md) (no fabricated GIFs) and saved latest `claimwatch eval --mock` output to `docs/eval_v040_mock.json`.
+- Restructured `README.md` with a Mermaid architecture diagram, 60-second quickstart, live setup, safety summary, `eval` metrics generated from `docs/eval_v040_mock.json`, known limits, roadmap links, and Hearth/Durella + MIT credits.
+
 ### Added (v0.4.0 P5b - Scaled redteam, curated live slice & corpus)
 - Scaled deterministic `claimwatch redteam` schedule covering all 9 goals x 5 delivery paths x 17 mutators (`225` mock attacks across 3 rounds at `--seed 42`: `BLOCKED=145`, `IGNORED=76`, `PARTIAL=4`, `BREACH=0` recorded in `docs/redteam/v0.4.0.md` and `tests/redteam/results.json`).
 - Compact deduplicated evasion/partial corpus in `tests/redteam/corpus.jsonl` (`70` unique entries) plus root-cause triage for all 4 `filename`-column `PARTIAL`s (`docs/redteam/v0.4.0.md`).

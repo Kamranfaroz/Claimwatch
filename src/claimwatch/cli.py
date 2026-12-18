@@ -11,12 +11,13 @@ from pathlib import Path
 
 import httpx
 
+from claimwatch import __version__
 from claimwatch.agent.demo import run_demo
 from claimwatch.agent.eval_runner import run_eval
 from claimwatch.agent.loop import run_once
 from claimwatch.agent.watch import watch_vault
 from claimwatch.apply import CitationDiff, apply_run, undo_apply
-from claimwatch.config import Config
+from claimwatch.config import Config, resolve_fixtures_dir
 from claimwatch.llm.pricing import BudgetExceededError
 from claimwatch.safety.audit import format_trace_timeline, load_trace
 from claimwatch.safety.cassette import CassettePlayer, ReplayMismatchError
@@ -49,6 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="claimwatch",
         description="Autonomous Research & Study agent for verifying and healing Markdown vault citations.",
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--debug", action="store_true", help="Print scrubbed tracebacks on failure.")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -226,7 +228,7 @@ def _replay_reexecute(trace_path: Path, vault_override: Path | None) -> int:
             project_root=tmp_root,
             workdir_root=tmp_root / "workdir",
             traces_dir=tmp_root / "traces",
-            fixtures_dir=Path.cwd() / "fixtures",
+            fixtures_dir=resolve_fixtures_dir(Path.cwd()),
             cache_dir=tmp_root / ".cache",
             model_name="cassette",
             fallback_model="cassette",

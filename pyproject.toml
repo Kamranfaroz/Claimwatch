@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "claimwatch"
 version = "0.3.0"
 description = "Autonomous Research & Study agent that keeps a Markdown research vault trustworthy."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "google-genai>=1.0.0",
@@ -28,6 +29,8 @@ dev = [
     "bandit>=1.7.9",
     "pip-audit>=2.7.3",
     "pre-commit>=3.7.0",
+    "build>=1.2.2",
+    "twine>=5.1.1",
 ]
 
 [project.scripts]
@@ -35,6 +38,9 @@ claimwatch = "claimwatch.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"claimwatch.data" = ["fixtures/*.json", "sample_vault/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

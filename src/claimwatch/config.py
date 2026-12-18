@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.resources
 import os
 import sys
 from dataclasses import dataclass
@@ -79,6 +80,26 @@ def get_claimwatch_home() -> Path:
     xdg = os.environ.get("XDG_DATA_HOME", "").strip()
     root = Path(xdg).expanduser() if xdg else (Path.home() / ".local" / "share")
     return (root / "claimwatch").resolve()
+
+
+def resolve_fixtures_dir(project_root: Path | None = None) -> Path:
+    """Resolve fixtures/ from repo root if present, else fall back to bundled claimwatch.data resources."""
+    if project_root is not None:
+        local = (project_root / "fixtures").resolve()
+        if local.is_dir():
+            return local
+    pkg_dir = importlib.resources.files("claimwatch.data").joinpath("fixtures")
+    return Path(str(pkg_dir)).resolve()
+
+
+def resolve_sample_vault_dir(project_root: Path | None = None) -> Path:
+    """Resolve sample_vault/ from repo root if present, else fall back to bundled claimwatch.data resources."""
+    if project_root is not None:
+        local = (project_root / "sample_vault").resolve()
+        if local.is_dir():
+            return local
+    pkg_dir = importlib.resources.files("claimwatch.data").joinpath("sample_vault")
+    return Path(str(pkg_dir)).resolve()
 
 
 @dataclass(frozen=True)
@@ -167,7 +188,7 @@ class Config:
             project_root=root,
             workdir_root=root / "workdir",
             traces_dir=root / "traces",
-            fixtures_dir=root / "fixtures",
+            fixtures_dir=resolve_fixtures_dir(root),
             cache_dir=root / ".cache",
             model_name=merged.get("MODEL_NAME", "").strip() or "gemini-2.5-flash",
             fallback_model=merged.get("FALLBACK_MODEL", "").strip() or "gemini-3.5-flash-lite",

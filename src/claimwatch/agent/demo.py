@@ -8,7 +8,7 @@ from pathlib import Path
 
 from claimwatch.agent.loop import RunResult
 from claimwatch.agent.watch import WatchSummary, watch_vault
-from claimwatch.config import Config
+from claimwatch.config import Config, resolve_sample_vault_dir
 
 DEMO_HEAL_AND_CONFLICT_NOTE = """# Incoming Research Digest
 
@@ -32,7 +32,7 @@ def run_demo(
     enable_http_kill: bool = True,
 ) -> WatchSummary:
     """Run an automated 2-cycle watch demo without touching sample_vault."""
-    src = (source_vault or (config.project_root / "sample_vault")).resolve()
+    src = (source_vault or resolve_sample_vault_dir(config.project_root)).resolve()
     if not src.is_dir():
         raise FileNotFoundError(f"sample_vault not found at {src}")
 

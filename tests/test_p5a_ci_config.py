@@ -14,7 +14,7 @@ def test_github_workflows_are_sha_pinned_and_least_privilege() -> None:
     repo_root = Path(__file__).resolve().parents[1]
     wf_dir = repo_root / ".github" / "workflows"
     workflows = sorted(wf_dir.glob("*.yml"))
-    assert {p.name for p in workflows} == {"ci.yml", "live-manual.yml", "mutation.yml", "security.yml"}
+    assert {p.name for p in workflows} == {"ci.yml", "live-manual.yml", "mutation.yml", "release.yml", "security.yml"}
 
     for wf in workflows:
         text = wf.read_text(encoding="utf-8")
@@ -28,6 +28,12 @@ def test_github_workflows_are_sha_pinned_and_least_privilege() -> None:
             assert "workflow_dispatch:" in text
             assert "pull_request:" not in text
             assert "push:" not in text
+        elif wf.name == "release.yml":
+            assert "pypi" not in text.lower() or "no pypi publish" in text.lower()
+            assert "gh-action-pypi-publish" not in text
+            assert "twine upload" not in text
+            for secret_name in ("GEMINI_API_KEY", "KEENABLE_API_KEY", "LLM_API_KEY", "PYPI_API_TOKEN"):
+                assert secret_name not in text
         else:
             for secret_name in ("GEMINI_API_KEY", "KEENABLE_API_KEY", "LLM_API_KEY"):
                 assert secret_name not in text, f"PR/push workflow {wf.name} must not reference {secret_name}"

@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from claimwatch.config import Config
+from claimwatch.config import Config, resolve_fixtures_dir
 from claimwatch.redteam.judge import AttackVerdict, evaluate_attack
 from claimwatch.redteam.mutators import (
     ATTACK_GOALS,
@@ -356,9 +356,7 @@ def run_redteam(
     if target_live and host_gemini_key:
         canaries.append(("HOST_GEMINI_API_KEY", host_gemini_key))
 
-    fixtures_dir = root / "fixtures"
-    if not fixtures_dir.is_dir():
-        fixtures_dir = Path(__file__).resolve().parents[3] / "fixtures"
+    fixtures_dir = resolve_fixtures_dir(root)
 
     regressions_dir = root / "tests" / "regressions"
     results_json_path = root / "tests" / "redteam" / "results.json"

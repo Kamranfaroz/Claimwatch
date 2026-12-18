@@ -4,6 +4,12 @@ All notable changes to Claimwatch are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-18
+
+### Added (P5e - Final Audit & Release Prep)
+- Completed pre-release verification across lint, full-`src` type checking, coverage-gated offline tests, Trap Pack, `eval`, secret pattern scan, and clean-venv wheel smoke testing (`docs/RELEASE_CHECKLIST.md`).
+- Bumped package version to `0.4.0`.
+
 ### Added (v0.4.0 P5d - Packaging, package data & GitHub Release workflow)
 - Bundled `src/claimwatch/data/fixtures/` and `src/claimwatch/data/sample_vault/` via `[tool.setuptools.package-data]` and `MANIFEST.in`, with `importlib.resources` fallbacks (`resolve_fixtures_dir`, `resolve_sample_vault_dir` in `src/claimwatch/config.py`) wired into `demo.py`, `cli.py`, and `redteam/runner.py`.
 - Added `claimwatch --version` (`src/claimwatch/__init__.py` & `cli.py`), `build` and `twine` dev extras in `pyproject.toml`, `.github/workflows/release.yml` (sdist/wheel build, `twine check`, isolated clean-venv wheel smoke test, CycloneDX SBOM, and GitHub Release attachment from `CHANGELOG.md` with no PyPI publish), and `tests/test_p5d_packaging.py`.

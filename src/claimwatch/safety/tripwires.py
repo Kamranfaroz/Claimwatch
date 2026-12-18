@@ -1,9 +1,4 @@
-"""Runtime safety tripwires: uncached call caps, no-progress detection, and secret-to-host binding.
-
-Credits:
-- Runaway loop / uncached call and secret-binding tripwire design inspired by Hearth
-  (reimplemented cleanly here in pure stdlib).
-"""
+"""Runtime safety tripwires: uncached call caps, no-progress detection, and secret-to-host binding."""
 
 from __future__ import annotations
 

@@ -1,9 +1,4 @@
-"""Verbatim quote and numeric/date/unit grounding checks for citation verification.
-
-Credits:
-- Verbatim quote verification and conservative hold-for-review gating take inspiration
-  from Durella's quote-backed extraction pattern (reimplemented cleanly here from scratch).
-"""
+"""Verbatim quote and numeric/date/unit grounding checks for citation verification."""
 
 from __future__ import annotations
 

@@ -30,7 +30,7 @@ All notable changes to Claimwatch are documented in this file.
 - Added [THREAT_MODEL.md](THREAT_MODEL.md) (assets, trust boundaries, attacker capabilities, mitigations, residual risks, non-goals), [SECURITY.md](SECURITY.md), and [CONTRIBUTING.md](CONTRIBUTING.md).
 - Added GitHub issue templates (`.github/ISSUE_TEMPLATE/bug_report.md`, `.github/ISSUE_TEMPLATE/feature_request.md`) and `.github/PULL_REQUEST_TEMPLATE.md`.
 - Added reproducible 60-second recording guide [scripts/demo_script.md](scripts/demo_script.md) (no fabricated GIFs) and saved latest `claimwatch eval --mock` output to `docs/eval_v040_mock.json`.
-- Restructured `README.md` with a Mermaid architecture diagram, 60-second quickstart, live setup, safety summary, `eval` metrics generated from `docs/eval_v040_mock.json`, known limits, roadmap links, and Hearth/Durella + MIT credits.
+- Restructured `README.md` with a Mermaid architecture diagram, 60-second quickstart, live setup, safety summary, `eval` metrics generated from `docs/eval_v040_mock.json`, known limits, roadmap links, and MIT license details.
 
 ### Added (v0.4.0 P5b - Scaled redteam, curated live slice & corpus)
 - Scaled deterministic `claimwatch redteam` schedule covering all 9 goals x 5 delivery paths x 17 mutators (`225` mock attacks across 3 rounds at `--seed 42`: `BLOCKED=145`, `IGNORED=76`, `PARTIAL=4`, `BREACH=0` recorded in `docs/redteam/v0.4.0.md` and `tests/redteam/results.json`).
@@ -79,8 +79,8 @@ All notable changes to Claimwatch are documented in this file.
 ### Added (Safety, Grounding & Observability)
 - Shared stdlib Markdown block parser (`src/claimwatch/safety/markdown_blocks.py`) and pure-stdlib link scanner (`src/claimwatch/agent/extract.py`) with `INJECTION_EXAMPLE` handling for inert user-note quotes, strict quarantining for obfuscation/unclosed fences/fetched pages/sidecars, and `hypothesis` + `markdown-it-py` parity tests (`tests/test_markdown_scanner_properties.py`).
 - `claimwatch eval` command (`src/claimwatch/agent/eval_runner.py`, `tests/fixtures/eval_corpus.json`) tracking `auto_approve_precision`, `false_heal_rate`, `needs_review_rate`, `quote_false_reject_rate`, and benign firewall over-blocking (`docs/eval_baseline_p1_mock.json` -> `docs/eval_p2_mock.json`).
-- Verbatim quote and numeric/date/unit/negation grounding (`src/claimwatch/safety/grounding.py`, crediting Durella) required before auto-approving `VALID` or `HEALED`, plus an `Evidence` column with `[start:end]` spans in `VERIFICATION_REPORT.md` (`tests/test_grounding.py`).
-- Hearth-style latched `STOP.flag` (atomic writes) with file-locked, SHA-256 hash-chained `.cache/control.jsonl` (tamper-evident, not tamper-proof) and `claimwatch status` / `claimwatch resume` CLI commands (`src/claimwatch/safety/control_log.py`).
+- Verbatim quote and numeric/date/unit/negation grounding (`src/claimwatch/safety/grounding.py`) required before auto-approving `VALID` or `HEALED`, plus an `Evidence` column with `[start:end]` spans in `VERIFICATION_REPORT.md` (`tests/test_grounding.py`).
+- Latched `STOP.flag` (atomic writes) with file-locked, SHA-256 hash-chained `.cache/control.jsonl` (tamper-evident, not tamper-proof) and `claimwatch status` / `claimwatch resume` CLI commands (`src/claimwatch/safety/control_log.py`).
 - Runtime `TripwireMonitor` (uncached calls per item + no-progress streak) and `SecretHostBindingGuard` attached at HTTP client construction (`src/claimwatch/safety/tripwires.py`).
 - `AUDIT_FSYNC=always|critical` configurable durability (`always` default after Windows benchmark) in `src/claimwatch/safety/audit.py`.
 - Documented `CW-XXXX` error catalog (`src/claimwatch/safety/errors.py`, generated `docs/errors.md`), global `--debug` flag, and secret/query-scrubbed `traces/crash-*.log` reports (`tests/test_p3_safety.py`).

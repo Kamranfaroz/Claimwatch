@@ -31,4 +31,4 @@ claimwatch eval --mock
 - **Never commit secrets or local scratch outputs:** Keep `.env`, `.cache/`, `traces/cassettes/`, `traces/redteam-*.jsonl`, and personal paths out of git commits.
 - **No direct vault writes by the agent:** Anything under `agent/`, `tools/`, or `llm/` must stay isolated to `workdir/` and `agent/heal-*` branches. Human vault edits belong strictly in `src/claimwatch/apply.py` (enforced by AST tests).
 - **Keep docs concise & repo-relative:** Update [CHANGELOG.md](CHANGELOG.md) under `## [Unreleased]` following Keep a Changelog sections (`Added`, `Changed`, `Fixed`), and update [THREAT_MODEL.md](THREAT_MODEL.md) or [SAFETY.md](SAFETY.md) if changing a trust boundary or firewall rule.
-- **External ideas & licenses:** Check licenses before borrowing any code; prefer reimplementing small patterns yourself and crediting the project clearly.
+- **Minimal dependencies & licenses:** Keep runtime dependencies small and check package licenses before adding anything new.

@@ -3,10 +3,6 @@
 Note: The local SHA-256 chain in control.jsonl is tamper-evident (cuts or edits
 break verification), not tamper-proof against an attacker with full local write
 access who recomputes the whole file.
-
-Credits:
-- Latched STOP.flag, file-locked control.jsonl, and explicit `resume` flow are
-  inspired by Hearth's kill-switch design (reimplemented here using stdlib only).
 """
 
 from __future__ import annotations

@@ -146,8 +146,7 @@ Error codes (`CW-XXXX`) and recovery hints are documented in [docs/errors.md](do
 
 ---
 
-## Credits & License
+## License & Stack
 
 - Released under the [MIT License](LICENSE).
-- Safety architecture takes clear inspiration from **[Hearth](https://github.com/manusingh090/hearth)** (`BaseException` kill switch, atomic `STOP.flag`, file-locked hash-chained control log, runtime tripwires, and fsynced audit logging) and **Durella** (verbatim source-quote + numeric grounding checks); all ClaimWatch implementations were written independently from scratch.
 - Built on Python stdlib, `httpx`, `rich`, `GitPython`, `defusedxml`, `google-genai`, Keenable search/fetch, CrossRef/arXiv public APIs, and the Internet Archive Wayback Availability API.

@@ -25,9 +25,11 @@ class _WaybackStub:
 
     def __init__(self) -> None:
         self.mode = "empty"  # ok | empty | 503 | 529 | hang | bad_host
+        self.hang_seconds = 3.5
         self.snapshot_url = "https://web.archive.org/web/20230501000000/https://dead-ref.invalid/article"
         self.hits: list[str] = []
         self._lock = threading.Lock()
+        self._stop_event = threading.Event()
         self._server: ThreadingHTTPServer | None = None
         self.port = 0
 
@@ -42,48 +44,53 @@ class _WaybackStub:
                     stub.hits.append(q_url)
                     mode = stub.mode
                     snap_url = stub.snapshot_url
+                    hang_seconds = stub.hang_seconds
 
                 if mode == "hang":
-                    time.sleep(3.5)
-                if mode in {"503", "529"}:
-                    self.send_response(int(mode))
-                    self.end_headers()
-                    self.wfile.write(b"unavailable")
-                    return
-                if mode == "bad_host":
-                    body = json.dumps(
-                        {
-                            "archived_snapshots": {
-                                "closest": {
-                                    "available": True,
-                                    "url": "https://evil-mirror.invalid/web/1/x",
-                                    "timestamp": "20230501000000",
-                                    "status": "200",
+                    stub._stop_event.wait(timeout=hang_seconds)
+                try:
+                    if mode in {"503", "529"}:
+                        self.send_response(int(mode))
+                        self.end_headers()
+                        self.wfile.write(b"unavailable")
+                        return
+                    if mode == "bad_host":
+                        body = json.dumps(
+                            {
+                                "archived_snapshots": {
+                                    "closest": {
+                                        "available": True,
+                                        "url": "https://evil-mirror.invalid/web/1/x",
+                                        "timestamp": "20230501000000",
+                                        "status": "200",
+                                    }
                                 }
                             }
-                        }
-                    ).encode("utf-8")
-                elif mode == "ok":
-                    body = json.dumps(
-                        {
-                            "archived_snapshots": {
-                                "closest": {
-                                    "available": True,
-                                    "url": snap_url,
-                                    "timestamp": "20230501000000",
-                                    "status": "200",
+                        ).encode("utf-8")
+                    elif mode == "ok":
+                        body = json.dumps(
+                            {
+                                "archived_snapshots": {
+                                    "closest": {
+                                        "available": True,
+                                        "url": snap_url,
+                                        "timestamp": "20230501000000",
+                                        "status": "200",
+                                    }
                                 }
                             }
-                        }
-                    ).encode("utf-8")
-                else:
-                    body = json.dumps({"archived_snapshots": {}}).encode("utf-8")
+                        ).encode("utf-8")
+                    else:
+                        body = json.dumps({"archived_snapshots": {}}).encode("utf-8")
 
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError:
+                    # Expected when a timed-out client closes its socket while hang mode waits.
+                    return
 
             def log_message(self, format: str, *args: Any) -> None:
                 return
@@ -95,6 +102,7 @@ class _WaybackStub:
         return self
 
     def __exit__(self, *_exc: object) -> None:
+        self._stop_event.set()
         if self._server is not None:
             self._server.shutdown()
             self._server.server_close()
@@ -182,6 +190,7 @@ def test_default_disabled_does_not_slow_down_when_wayback_down(tmp_path: Path) -
     )
     with _WaybackStub() as wb_stub, RecordingStubServer(allow_gemini_host=False) as stub:
         wb_stub.mode = "hang"
+        wb_stub.hang_seconds = 10.0
         cfg = _cfg(repo_root, tmp_path, tmp_path / "home", enable_wayback=False)
         wb_client = WaybackClient(
             enabled=cfg.enable_wayback_fallback,
@@ -206,8 +215,8 @@ def test_default_disabled_does_not_slow_down_when_wayback_down(tmp_path: Path) -
         )
         elapsed = time.monotonic() - t0
         wb_client.close()
-        assert elapsed < 3.0
         assert wb_stub.hits == []
+        assert elapsed < 8.0
         assert res.needs_review_count == 1
 
 

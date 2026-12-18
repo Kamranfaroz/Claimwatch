@@ -4,6 +4,8 @@ All notable changes to Claimwatch are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-18
+
 ### Fixed
 - Security CI workflow: switched `gitleaks` job from `gitleaks-action` (Node 20 / license-gated) to the SHA256-verified open-source `gitleaks v8.30.1` CLI binary, added `.gitleaksignore` for the legacy `v0.1` loopback kill-token trace (`241d3544`), and passed `--skip-editable` to `pip-audit`.
 - Bandit SAST scan: skipped non-actionable `B110`/`B112` cleanup/decode blocks in `pyproject.toml`, renamed `body_token` to `body_val` in `killswitch.py` (`B105`), and tagged non-cryptographic `random` jitter/test-seed calls with `# nosec B311`.

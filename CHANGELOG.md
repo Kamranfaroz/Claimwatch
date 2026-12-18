@@ -4,6 +4,12 @@ All notable changes to Claimwatch are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-18
+
+### Changed
+- Added the 3-channel Kill Switch, runtime tripwires, `KillSwitchTriggered(BaseException)` mid-flight cancellation, and `control.jsonl` latch/resume flow to the `README.md` Mermaid architecture diagram.
+- Removed remaining references to external inspiration/projects across docs and `safety/` module docstrings (`f61c4a6`) and picked up `actions/download-artifact` `v8.0.2` in workflows (`faf7785`).
+
 ## [0.4.2] - 2026-12-18
 
 ### Fixed

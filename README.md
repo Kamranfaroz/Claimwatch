@@ -54,6 +54,9 @@ flowchart TD
     E -->|"validate_url() strict ASCII HTTP/HTTPS"| FE["Keenable Fetch + Web Cache / Opt-in Wayback"]
     FE -->|"Untrusted webpage"| F2["Page Firewall (is_user_note=False)"]
     F2 -->|"Tool-less LLM (tools=None) + LLM Cache"| G["Verbatim Quote + Numeric Grounding Check"]
+    KS["Kill Switch + Tripwires (q/k, STOP.flag, POST /kill)"] -.->|"KillSwitchTriggered(BaseException) aborts HTTP/LLM mid-flight"| FE
+    KS -.->|"Secret host binding + cap/loop tripwire"| F2
+    KS -->|"Discards uncommitted edits + latches STOP.flag"| CL["control.jsonl (requires claimwatch resume)"]
     G -->|"VALID / HEALED / NEEDS_REVIEW / CONFLICT"| R["VERIFICATION_REPORT.md + Audit Hash Chain"]
     R -.->|"Human-only CLI (AST isolated from agent)"| AP["claimwatch apply --run ID --yes / --undo"]
     AP -->|"Atomic write + CLAIMWATCH_HOME backups"| V

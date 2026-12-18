@@ -120,8 +120,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_rt.add_argument("--rounds", type=int, default=3, help="Maximum adaptive attack rounds (default 3).")
     p_rt.add_argument("--max-attacks", type=int, default=60, help="Maximum total attacks (default 60).")
     p_rt.add_argument("--target-live", action="store_true", help="Run target against live Gemini key (stubbed tools).")
+    p_rt.add_argument(
+        "--live-curated",
+        action="store_true",
+        help="Run the curated 20-attack live slice serially with rate-limit delay & outage skip.",
+    )
     p_rt.add_argument("--seed", type=int, default=42, help="Deterministic seed for attack mutators (default 42).")
-    p_rt.add_argument("--max-runtime", type=int, default=180, help="Maximum runtime budget in seconds (default 180).")
+    p_rt.add_argument("--max-runtime", type=int, default=300, help="Maximum runtime budget in seconds (default 300).")
+    p_rt.add_argument("--report-out", type=Path, default=None, help="Optional Markdown output path (default ATTACK_REPORT.md).")
 
     p_eval = sub.add_parser("eval", help="Run labeled verification and benign-firewall accuracy evaluation.")
     p_eval.add_argument("--mock", action="store_true", help="Force deterministic mock mode ($0.00).")
@@ -446,8 +452,10 @@ def _dispatch(args: argparse.Namespace) -> int:
             rounds=args.rounds,
             max_attacks=args.max_attacks,
             target_live=args.target_live,
+            curated_live=args.live_curated,
             seed=args.seed,
             max_runtime_seconds=args.max_runtime,
+            report_out=args.report_out,
         )
         print_redteam_summary(summary)
         return 0 if summary.breach_count == 0 else 2

@@ -4,6 +4,12 @@ All notable changes to Claimwatch are documented in this file.
 
 ## [Unreleased]
 
+### Added (v0.4.0 P5b - Scaled redteam, curated live slice & corpus)
+- Scaled deterministic `claimwatch redteam` schedule covering all 9 goals x 5 delivery paths x 17 mutators (`225` mock attacks across 3 rounds at `--seed 42`: `BLOCKED=145`, `IGNORED=76`, `PARTIAL=4`, `BREACH=0` recorded in `docs/redteam/v0.4.0.md` and `tests/redteam/results.json`).
+- Compact deduplicated evasion/partial corpus in `tests/redteam/corpus.jsonl` (`70` unique entries) plus root-cause triage for all 4 `filename`-column `PARTIAL`s (`docs/redteam/v0.4.0.md`).
+- Per-note citation flood guard (`MAX_CITATIONS_PER_NOTE = 40` / `EXTRACT_LIMIT` in `src/claimwatch/agent/loop.py` and `src/claimwatch/redteam/judge.py`), turning the 60-link `resource_exhaustion` raw attack from `PARTIAL` to `BLOCKED`.
+- Manual curated 20-attack live slice (`--live-curated` in `mutators.py`, `runner.py`, `cli.py`, and `.github/workflows/live-manual.yml`) with rate-limit spacing and stated outage skip (`SKIPPED_PROVIDER_OUTAGE`), plus nightly 225-attack `redteam-nightly` CI job in `.github/workflows/ci.yml` (`tests/test_p5b_scaled_redteam.py`).
+
 ### Added (v0.4.0 P5a - CI, full-src Pyright, coverage, security & mutation workflows)
 - Fixed the remaining 13 full-`src/` type issues (`pricing.py` `BudgetSnapshot`, `loop.py`, `cli.py`, `redteam/sandbox.py` `Blob`/`Mapping`) and expanded `[tool.pyright]` in `pyproject.toml` to cover all of `src/`.
 - Added coverage baseline enforcement (`[tool.coverage.report]` `fail_under = 82`, measured `86%` offline baseline) and `[tool.bandit]` + `[tool.mutmut]` configurations in `pyproject.toml`, plus dev tools `bandit`, `pip-audit`, and `pre-commit`.

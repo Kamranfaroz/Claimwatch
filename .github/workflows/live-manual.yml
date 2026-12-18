@@ -7,6 +7,10 @@ on:
         description: "Pytest target for live verification tests"
         required: false
         default: "tests/test_verifier_adversarial.py"
+      run_curated_redteam:
+        description: "Also run curated 20-attack live redteam slice"
+        required: false
+        default: "false"
 
 permissions:
   contents: read
@@ -41,3 +45,15 @@ jobs:
             exit 0
           fi
           pytest -q -m live "$TEST_PATH"
+
+      - name: Run curated live redteam slice (manual only)
+        if: inputs.run_curated_redteam == 'true'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KEENABLE_API_KEY: ${{ secrets.KEENABLE_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "GEMINI_API_KEY repo secret is not set; skipping curated live redteam."
+            exit 0
+          fi
+          claimwatch redteam --target-live --live-curated --max-attacks 20 --max-runtime 300 --seed 42 --report-out docs/redteam/live-curated-latest.md

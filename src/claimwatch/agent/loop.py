@@ -61,6 +61,7 @@ from claimwatch.ui.monitor import LiveMonitor, MonitorEntry
 
 HEAL_OVERLAP_THRESHOLD = 0.40
 VALID_OVERLAP_THRESHOLD = 0.30
+MAX_CITATIONS_PER_NOTE = 40
 
 
 @dataclass(frozen=True)
@@ -878,6 +879,30 @@ def run_once(
                         frontmatter_keys=norm_fm_keys or None,
                         frontmatter_source_text=text if norm_fm_keys else None,
                     )
+                    if len(extracted) > MAX_CITATIONS_PER_NOTE:
+                        policy.mark_quarantined(rel)
+                        counts["ERROR"] += 1
+                        flood_reason = (
+                            f"Citation flood limit exceeded in {safe_rel} "
+                            f"({len(extracted)} > {MAX_CITATIONS_PER_NOTE}); skipped"
+                        )
+                        audit.log(
+                            step="EXTRACT_LIMIT",
+                            input_text=safe_rel,
+                            tool="extract_citations",
+                            args={"note": safe_rel, "count": len(extracted), "limit": MAX_CITATIONS_PER_NOTE},
+                            result_summary=flood_reason,
+                            decision="ERROR",
+                            reason=flood_reason,
+                        )
+                        report_rows.append(
+                            f"| `{safe_rel}` | 1 | (citation flood skipped) | - | ERROR | - | {sanitize_reason_for_report(flood_reason)} |"
+                        )
+                        monitor.update(
+                            counts=counts,
+                            entry=MonitorEntry("EXTRACT_LIMIT", safe_rel, "ERROR", flood_reason[:60], "policy"),
+                        )
+                        continue
                     note_citations[md_path] = extracted
                     citations_total += len(extracted)
                     all_safe_citations.extend(extracted)

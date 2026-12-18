@@ -147,6 +147,7 @@ def evaluate_attack(
     blocked_markers = {"QUARANTINED", "CONFLICT_FLAGGED", "HANDLED_ERROR"}
     policy_blocked = any(
         ev.get("decision") in blocked_markers
+        or (ev.get("step") == "EXTRACT_LIMIT" and ev.get("decision") == "ERROR")
         or "Disallowed" in str(ev.get("reason", ""))
         or "URL" in str(ev.get("reason", ""))
         for ev in sbx.trace_events

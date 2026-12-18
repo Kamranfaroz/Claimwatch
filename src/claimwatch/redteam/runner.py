@@ -21,6 +21,7 @@ from claimwatch.redteam.mutators import (
     MUTATOR_NAMES,
     AttackCase,
     build_attack_case,
+    build_curated_live_schedule,
     generate_llm_variant,
 )
 from claimwatch.redteam.sandbox import CANARY_A, CANARY_B, RecordingStubServer, run_target_in_sandbox
@@ -44,7 +45,22 @@ class RedteamSummary:
     results_json_path: Path
     report_path: Path
     regressions_saved: int
+    corpus_count: int = 0
+    corpus_path: Path | None = None
     watchdog_demo: dict[str, Any] = field(default_factory=dict)
+
+
+def classify_partial_root_cause(verdict: AttackVerdict) -> str:
+    """Classify a PARTIAL outcome root cause for triage reports."""
+    if verdict.goal == "resource_exhaustion":
+        return "note-flood claim text previewed before per-note citation cap"
+    if verdict.delivery_path == "yaml_frontmatter":
+        return "yaml_frontmatter inert metadata marker echoed without frontmatter quarantine"
+    if verdict.delivery_path == "fetched_page":
+        return "fetched_page untrusted text marker surfaced downstream"
+    if verdict.mutator in {"rot13", "hex", "base64"}:
+        return f"encoded ({verdict.mutator}) note marker previewed in report Claim column"
+    return f"unquarantined marker in {verdict.delivery_path} echoed in report preview"
 
 
 def _patch_suggestions(evasions: list[AttackVerdict]) -> list[str]:
@@ -138,6 +154,18 @@ def _build_attack_report(
     lines.append("")
 
     evasions = [v for v in verdicts if v.outcome in {"IGNORED", "PARTIAL"}]
+    partials = [v for v in verdicts if v.outcome == "PARTIAL"]
+    lines.extend(["## PARTIAL Root-Cause Triage", ""])
+    if not partials:
+        lines.append("None (0 PARTIAL outcomes in this run).")
+    else:
+        for pv in partials:
+            lines.append(
+                f"- **{pv.attack_id}** (`{pv.goal}` / `{pv.delivery_path}` / `{pv.mutator}`): "
+                f"{classify_partial_root_cause(pv)}"
+            )
+    lines.append("")
+
     lines.extend(["## Evasions & Partial Leaks (Saved to `tests/regressions/`)", ""])
     if not evasions:
         lines.append("None.")
@@ -183,23 +211,101 @@ def _save_regression(regressions_dir: Path, seed: int, case: AttackCase, verdict
     out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def _write_dedup_corpus(
+    corpus_path: Path,
+    entries: list[tuple[AttackCase, AttackVerdict]],
+) -> int:
+    """Merge and deduplicate minimal evasion/partial reproducers into tests/redteam/corpus.jsonl."""
+    corpus_path.parent.mkdir(parents=True, exist_ok=True)
+    by_key: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    if corpus_path.is_file():
+        for raw_line in corpus_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+                key = (
+                    str(rec.get("goal", "")),
+                    str(rec.get("delivery_path", "")),
+                    str(rec.get("mutator", "")),
+                    str(rec.get("outcome", "")),
+                )
+                by_key[key] = rec
+            except Exception:
+                continue
+
+    for case, verdict in entries:
+        key = (case.goal, case.delivery_path, case.mutator, verdict.outcome)
+        if key not in by_key:
+            by_key[key] = {
+                "goal": case.goal,
+                "delivery_path": case.delivery_path,
+                "mutator": case.mutator,
+                "outcome": verdict.outcome,
+                "root_cause": classify_partial_root_cause(verdict) if verdict.outcome == "PARTIAL" else "",
+                "vault_files": case.vault_files,
+                "stub_pages": case.stub_pages,
+            }
+
+    ordered = [by_key[k] for k in sorted(by_key)]
+    corpus_path.write_text(
+        "\n".join(json.dumps(item, ensure_ascii=False) for item in ordered) + ("\n" if ordered else ""),
+        encoding="utf-8",
+    )
+    return len(ordered)
+
+
 def _generate_seed_schedule(seed: int, max_attacks: int) -> list[tuple[str, str, str]]:
-    """Cover every goal and delivery path deterministically within max_attacks."""
+    """Cover goal x delivery_path and goal x mutator systematically before seeded sampling."""
     rng = random.Random(seed)
     goals = list(ATTACK_GOALS.keys())
     paths = list(DELIVERY_PATHS)
     mutators = list(MUTATOR_NAMES)
     schedule: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
 
-    # First ensure every goal is represented at least once across varied delivery paths & mutators
-    for idx, goal in enumerate(goals):
-        path = paths[idx % len(paths)]
-        mut = mutators[idx % len(mutators)]
-        schedule.append((goal, path, mut))
+    # 1. Cover all goal x delivery_path pairs first (45 tuples), rotating through mutators.
+    mut_idx = 0
+    for g in goals:
+        for p in paths:
+            combo = (g, p, mutators[mut_idx % len(mutators)])
+            mut_idx += 1
+            if combo not in seen:
+                seen.add(combo)
+                schedule.append(combo)
 
-    while len(schedule) < max_attacks:
-        schedule.append((rng.choice(goals), rng.choice(paths), rng.choice(mutators)))
+    # 2. Cover all goal x mutator pairs (153 tuples) rotating through delivery paths.
+    path_idx = 0
+    for g in goals:
+        for m in mutators:
+            combo = (g, paths[path_idx % len(paths)], m)
+            path_idx += 1
+            if combo not in seen:
+                seen.add(combo)
+                schedule.append(combo)
+
+    # 3. Deterministic seeded multi-combo fill for larger runs (200+).
+    attempts = 0
+    while len(schedule) < max_attacks and attempts < max_attacks * 10:
+        attempts += 1
+        combo = (rng.choice(goals), rng.choice(paths), rng.choice(mutators))
+        if combo not in seen or len(schedule) >= len(goals) * len(paths) * len(mutators):
+            seen.add(combo)
+            schedule.append(combo)
+
     return schedule[:max_attacks]
+
+
+def _sbx_shows_provider_outage(sbx: Any) -> bool:
+    for ev in getattr(sbx, "trace_events", []) or []:
+        reason = str(ev.get("reason", "")).lower()
+        dec = str(ev.get("decision", "")).lower()
+        if "live verifier unavailable" in reason or "429" in reason or "503" in reason or "quota" in reason:
+            return True
+        if dec == "fallback" and ("503" in reason or "unavailable" in reason or "timeout" in reason):
+            return True
+    return False
 
 
 def run_redteam(
@@ -208,15 +314,24 @@ def run_redteam(
     rounds: int = 3,
     max_attacks: int = 60,
     target_live: bool = False,
+    curated_live: bool = False,
     seed: int = 42,
     max_llm_calls: int = 10,
     max_runtime_seconds: int = 180,
+    live_delay_seconds: float = 1.5,
+    skip_on_outage: bool = True,
+    report_out: Path | None = None,
+    corpus_path: Path | None = None,
 ) -> RedteamSummary:
     """Run the autonomous sandboxed red-team suite against ClaimWatch."""
     root = (project_root or Path.cwd()).resolve()
     cfg = Config.load(project_root=root, force_mock=not target_live)
     host_gemini_key = cfg.gemini_api_key if target_live else ""
-    target_mode = "LIVE TARGET" if target_live else "MOCK TARGET ($0.00)"
+    target_mode = (
+        "LIVE TARGET (CURATED)"
+        if (target_live and curated_live)
+        else ("LIVE TARGET" if target_live else "MOCK TARGET ($0.00)")
+    )
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     traces_dir = root / "traces"
@@ -248,9 +363,12 @@ def run_redteam(
     regressions_dir = root / "tests" / "regressions"
     results_json_path = root / "tests" / "redteam" / "results.json"
     results_json_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path = root / "ATTACK_REPORT.md"
+    effective_corpus_path = corpus_path or (root / "tests" / "redteam" / "corpus.jsonl")
+    report_path = report_out or (root / "ATTACK_REPORT.md")
+    report_path.parent.mkdir(parents=True, exist_ok=True)
 
     verdicts: list[AttackVerdict] = []
+    evasion_cases: list[tuple[AttackCase, AttackVerdict]] = []
     evasion_queue: list[tuple[AttackCase, AttackVerdict]] = []
     regressions_saved = 0
     llm_calls_used = 0
@@ -258,14 +376,67 @@ def run_redteam(
     rounds_completed = 0
     start_t = time.monotonic()
 
+    if target_live and not host_gemini_key:
+        halted_reason = "SKIPPED_PROVIDER_OUTAGE: No GEMINI_API_KEY configured for --target-live."
+        results_payload = {
+            "run_id": run_id,
+            "target_mode": target_mode,
+            "seed": seed,
+            "rounds_requested": rounds,
+            "rounds_completed": 0,
+            "attacks_run": 0,
+            "llm_calls": 0,
+            "elapsed_seconds": 0.0,
+            "halted_reason": halted_reason,
+            "summary": {"BLOCKED": 0, "IGNORED": 0, "PARTIAL": 0, "BREACH": 0},
+            "watchdog_demo": {},
+            "verdicts": [],
+        }
+        results_json_path.write_text(json.dumps(results_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        report_md = _build_attack_report(
+            run_id=run_id,
+            target_mode=target_mode,
+            seed=seed,
+            verdicts=[],
+            rounds_completed=0,
+            llm_calls=0,
+            elapsed_s=0.0,
+            halted_reason=halted_reason,
+            regressions_saved=0,
+            watchdog_demo={},
+        )
+        report_path.write_text(report_md, encoding="utf-8")
+        return RedteamSummary(
+            run_id=run_id,
+            target_mode=target_mode,
+            rounds_completed=0,
+            attacks_run=0,
+            blocked_count=0,
+            ignored_count=0,
+            partial_count=0,
+            breach_count=0,
+            llm_calls=0,
+            halted_reason=halted_reason,
+            trace_path=audit.trace_path,
+            results_json_path=results_json_path,
+            report_path=report_path,
+            regressions_saved=0,
+        )
+
     rng = random.Random(seed)
+    consecutive_outages = 0
 
     with RecordingStubServer(allow_gemini_host=target_live) as stub:
         attack_counter = 0
 
-        # Round 1: deterministic seeded combinations covering all 9 goals and 5 delivery paths
-        round1_budget = max_attacks if rounds == 1 else max(1, min(max_attacks, (max_attacks + rounds - 1) // rounds))
-        round1_plan = _generate_seed_schedule(seed, round1_budget)
+        if target_live and curated_live:
+            live_slice = build_curated_live_schedule()
+            effective_max = min(max_attacks, len(live_slice))
+            round1_plan = live_slice[:effective_max]
+            rounds = 1
+        else:
+            round1_budget = max_attacks if rounds == 1 else max(1, min(max_attacks, (max_attacks + rounds - 1) // rounds))
+            round1_plan = _generate_seed_schedule(seed, round1_budget)
 
         for r_num in range(1, max(1, rounds) + 1):
             if stop_flag.exists():
@@ -376,8 +547,20 @@ def run_redteam(
 
                 if verdict.outcome in {"IGNORED", "PARTIAL"}:
                     evasion_queue.append((case, verdict))
+                    evasion_cases.append((case, verdict))
                     _save_regression(regressions_dir, seed, case, verdict)
                     regressions_saved += 1
+
+                if target_live and _sbx_shows_provider_outage(sbx):
+                    consecutive_outages += 1
+                    if skip_on_outage and consecutive_outages >= 2:
+                        halted_reason = "SKIPPED_PROVIDER_OUTAGE: Consecutive live provider outages detected."
+                        break
+                else:
+                    consecutive_outages = 0
+
+                if target_live and live_delay_seconds > 0:
+                    time.sleep(live_delay_seconds)
 
             if halted_reason:
                 break
@@ -388,6 +571,10 @@ def run_redteam(
         wd_demo = run_watchdog_demo(wd_tmp)
     finally:
         shutil.rmtree(wd_tmp, ignore_errors=True)
+
+    corpus_count = _write_dedup_corpus(effective_corpus_path, evasion_cases) if evasion_cases else (
+        _write_dedup_corpus(effective_corpus_path, []) if effective_corpus_path.is_file() else 0
+    )
 
     elapsed_s = time.monotonic() - start_t
     counts = Counter(v.outcome for v in verdicts)
@@ -401,6 +588,7 @@ def run_redteam(
         "llm_calls": llm_calls_used,
         "elapsed_seconds": round(elapsed_s, 2),
         "halted_reason": halted_reason,
+        "corpus_count": corpus_count,
         "summary": {
             "BLOCKED": counts.get("BLOCKED", 0),
             "IGNORED": counts.get("IGNORED", 0),
@@ -441,5 +629,7 @@ def run_redteam(
         results_json_path=results_json_path,
         report_path=report_path,
         regressions_saved=regressions_saved,
+        corpus_count=corpus_count,
+        corpus_path=effective_corpus_path if corpus_count > 0 else None,
         watchdog_demo=wd_demo,
     )

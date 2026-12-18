@@ -5,6 +5,8 @@ on:
     branches: ["main", "feat/**"]
   pull_request:
     branches: ["main"]
+  schedule:
+    - cron: "0 3 * * *"
 
 permissions:
   contents: read
@@ -51,3 +53,25 @@ jobs:
 
       - name: Run seeded mock redteam (BREACH=0 gate)
         run: claimwatch redteam --rounds 2 --max-attacks 12 --seed 42
+
+  redteam-nightly:
+    name: Nightly scaled mock redteam (225 attacks)
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install package and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Run 225-attack deterministic mock redteam (BREACH=0 gate)
+        run: claimwatch redteam --rounds 3 --max-attacks 225 --max-runtime 1200 --seed 42 --report-out docs/redteam/nightly-latest.md

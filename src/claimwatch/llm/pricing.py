@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
+from typing import TypedDict
 
 # Verified per-1M-token USD pricing: (input_usd_per_1m, output_usd_per_1m).
 # Deliberately contains NO fabricated "default" fallback rate for unknown/local models.
@@ -130,6 +131,17 @@ def format_cost_usd(amount: float, *, unpriced: bool = False) -> str:
     return f"{formatted} (+unpriced)" if unpriced else formatted
 
 
+class BudgetSnapshot(TypedDict):
+    llm_attempts: int
+    prompt_tokens: int
+    output_tokens: int
+    thoughts_tokens: int
+    total_tokens: int
+    total_cost_usd: float
+    unpriced_model: bool
+    pricing_notice: str
+
+
 class BudgetTracker:
     """Thread-safe budget enforcer consulted BEFORE every individual HTTP LLM attempt."""
 
@@ -181,7 +193,7 @@ class BudgetTracker:
                 return True
             return False
 
-    def snapshot(self) -> dict[str, object]:
+    def snapshot(self) -> BudgetSnapshot:
         with self._lock:
             return {
                 "llm_attempts": self.llm_attempts,

@@ -1,0 +1,14 @@
+title = "ClaimWatch gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic test/canary placeholders used only in unit tests and redteam harness"
+regexes = [
+  '''AIza(?:Test|Secret|AbCdEf|FakeKey)[0-9A-Za-z_-]*''',
+  '''keen_(?:test|boundsecret|secretheaderonly|abc123)[A-Za-z0-9_-]*''',
+  '''sk-(?:test|secret-header-only)[A-Za-z0-9_-]*''',
+  '''cw_canary_(?:alpha|beta)_[0-9]+''',
+  '''TopSecretKillToken[0-9]+''',
+]

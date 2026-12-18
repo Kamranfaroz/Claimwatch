@@ -12,7 +12,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, cast
 
 from claimwatch.agent.conflicts import detect_claim_conflicts
 from claimwatch.agent.extract import (
@@ -362,12 +362,13 @@ def run_once(
         is_cancelled=ks.is_triggered,
     )
 
-    closables_registered: list[Any] = []
+    closables_registered: list[Callable[[], None]] = []
     for client_obj in (keenable, scholarly, wayback, llm):
         close_fn = getattr(client_obj, "close", None)
         if callable(close_fn):
-            ks.register_closable(close_fn)
-            closables_registered.append(close_fn)
+            typed_close = cast(Callable[[], None], close_fn)
+            ks.register_closable(typed_close)
+            closables_registered.append(typed_close)
 
     citations_total = int(continued_state.get("prior_citations_total", 0) or 0) if continued_state else 0
     non_budget_llm_calls = 0

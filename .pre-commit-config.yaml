@@ -1,0 +1,25 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # v6.0.0
+    hooks:
+      - id: check-added-large-files
+        args: ["--maxkb=1024"]
+      - id: end-of-file-fixer
+        exclude: ^(tests/trap_pack/|traces/|fixtures/)
+      - id: trailing-whitespace
+        exclude: ^(tests/trap_pack/|traces/|fixtures/)
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: 2c8dce6094fa2b4b668e74f694ca63ceffd38614 # v0.9.9
+    hooks:
+      - id: ruff
+        args: ["check", "src", "tests"]
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: fb5d707e08fe0d2578b155458fdd53b6782dcab2 # v8.29.1
+    hooks:
+      - id: gitleaks
+        args: ["--config=.gitleaks.toml"]

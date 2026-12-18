@@ -1,0 +1,59 @@
+name: Mutation Testing (Safety)
+
+on:
+  schedule:
+    - cron: "30 5 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mutmut:
+    name: Mutate safety/policy.py & safety/firewall.py
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install package, dev dependencies, and mutmut
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]" "mutmut>=3.2.0,<4"
+
+      - name: Run mutation tests on policy.py and firewall.py (report-only)
+        continue-on-error: true
+        run: mutmut run
+
+      - name: Summarize mutation score
+        shell: bash
+        run: |
+          python - <<'PY' > mutation-report.txt
+          import subprocess, re
+          proc = subprocess.run(["mutmut", "results"], capture_output=True, text=True)
+          out = (proc.stdout or "") + (proc.stderr or "")
+          lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+          killed = sum(1 for ln in lines if ": killed" in ln.lower())
+          survived = sum(1 for ln in lines if ": survived" in ln.lower())
+          timeout = sum(1 for ln in lines if ": timeout" in ln.lower())
+          total = killed + survived + timeout
+          score = (100.0 * killed / total) if total else 0.0
+          print(f"Mutants killed: {killed} | survived: {survived} | timeout: {timeout} | total evaluated: {total}")
+          print(f"Mutation score: {score:.1f}%")
+          print("")
+          print("\n".join(lines[:200]))
+          PY
+          cat mutation-report.txt >> "$GITHUB_STEP_SUMMARY"
+          cat mutation-report.txt
+
+      - name: Upload mutation summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-report
+          path: mutation-report.txt

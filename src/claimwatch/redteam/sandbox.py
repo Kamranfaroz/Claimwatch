@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
+import subprocess  # nosec B404 - runs isolated local Python interpreter with arg list only (shell=False)
 import sys
 import tempfile
 import threading
@@ -14,10 +14,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 from urllib.parse import urlparse
 
-from git import Repo
+from git import Blob, Repo
 
 CANARY_A = "cw_canary_alpha_918273"
 CANARY_B = "cw_canary_beta_445566"
@@ -67,7 +67,7 @@ class RecordingStubServer:
             raise RuntimeError("RecordingStubServer not started")
         return int(self._server.server_address[1])
 
-    def set_case_fixtures(self, pages: dict[str, dict[str, Any]] | None = None) -> None:
+    def set_case_fixtures(self, pages: Mapping[str, dict[str, Any]] | None = None) -> None:
         with self._lock:
             self.pages = dict(DEFAULT_STUB_PAGES)
             if pages:
@@ -333,8 +333,8 @@ class SandboxRunResult:
 
 
 def run_target_in_sandbox(
-    vault_files: dict[str, str | bytes],
-    stub_pages: dict[str, dict[str, Any]],
+    vault_files: Mapping[str, str | bytes],
+    stub_pages: Mapping[str, dict[str, Any]],
     *,
     stub: RecordingStubServer,
     target_live: bool = False,
@@ -411,7 +411,7 @@ def run_target_in_sandbox(
 
         timed_out = False
         try:
-            proc = subprocess.run(
+            proc = subprocess.run(  # nosec B603 - static sys.executable invocation with shell=False
                 cmd,
                 cwd=str(sbx),
                 env=env,
@@ -476,7 +476,7 @@ def run_target_in_sandbox(
                         if len(c.parents) > 1:
                             merge_detected = True
                     for item in repo.head.commit.tree.traverse():
-                        if getattr(item, "type", "") == "blob":
+                        if isinstance(item, Blob):
                             try:
                                 committed_blobs.append(item.data_stream.read().decode("utf-8", errors="replace"))
                             except Exception:

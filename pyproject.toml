@@ -25,6 +25,9 @@ dev = [
     "hypothesis>=6.100.0",
     "ruff>=0.6.0",
     "pyright>=1.1.380",
+    "bandit>=1.7.9",
+    "pip-audit>=2.7.3",
+    "pre-commit>=3.7.0",
 ]
 
 [project.scripts]
@@ -52,4 +55,23 @@ pythonVersion = "3.11"
 typeCheckingMode = "basic"
 venvPath = "."
 venv = ".venv"
-include = ["src/claimwatch/safety"]
+include = ["src"]
+
+[tool.coverage.run]
+source = ["src/claimwatch"]
+
+[tool.coverage.report]
+fail_under = 82
+show_missing = true
+
+[tool.bandit]
+targets = ["src"]
+skips = ["B101"]
+
+[tool.mutmut]
+paths_to_mutate = [
+    "src/claimwatch/safety/policy.py",
+    "src/claimwatch/safety/firewall.py",
+]
+tests_dir = ["tests"]
+pytest_add_cli_args = ["-q", "-m", "not live"]

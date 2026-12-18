@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "feat/**"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / py${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+
+      - name: Install package and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Lint with ruff
+        run: ruff check src tests
+
+      - name: Type-check src with pyright
+        run: pyright
+
+      - name: Run offline pytest suite with coverage
+        run: pytest -q -m "not live" --cov=claimwatch --cov-report=term-missing --cov-fail-under=82
+
+      - name: Run mock demo
+        run: claimwatch demo --mock --quiet
+
+      - name: Run Trap Pack harness
+        run: claimwatch trap-test --mock
+
+      - name: Run seeded mock redteam (BREACH=0 gate)
+        run: claimwatch redteam --rounds 2 --max-attacks 12 --seed 42

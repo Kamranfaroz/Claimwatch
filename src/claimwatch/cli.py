@@ -15,7 +15,7 @@ from claimwatch.agent.demo import run_demo
 from claimwatch.agent.eval_runner import run_eval
 from claimwatch.agent.loop import run_once
 from claimwatch.agent.watch import watch_vault
-from claimwatch.apply import apply_run, undo_apply
+from claimwatch.apply import CitationDiff, apply_run, undo_apply
 from claimwatch.config import Config
 from claimwatch.llm.pricing import BudgetExceededError
 from claimwatch.safety.audit import format_trace_timeline, load_trace
@@ -394,10 +394,10 @@ def _dispatch(args: argparse.Namespace) -> int:
         for raw_only in args.only:
             only_ids.extend(part.strip() for part in raw_only.split(",") if part.strip())
 
-        def _prompt_confirm(diffs: list[object]) -> bool:
+        def _prompt_confirm(diffs: list[CitationDiff]) -> bool:
             for d in diffs:
-                console.print(f"[bold]{getattr(d, 'citation_id', '')}[/bold] {getattr(d, 'rel_path', '')}:{getattr(d, 'line_number', 0)}")
-                print(getattr(d, "diff_text", ""))
+                console.print(f"[bold]{d.citation_id}[/bold] {d.rel_path}:{d.line_number}")
+                print(d.diff_text)
             ans = input(f"Apply {len(diffs)} healed citation(s) to real vault? [y/N]: ").strip().lower()
             return ans in {"y", "yes"}
 

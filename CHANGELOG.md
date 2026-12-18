@@ -4,6 +4,12 @@ All notable changes to Claimwatch are documented in this file.
 
 ## [Unreleased]
 
+### Added (v0.4.0 P5a - CI, full-src Pyright, coverage, security & mutation workflows)
+- Fixed the remaining 13 full-`src/` type issues (`pricing.py` `BudgetSnapshot`, `loop.py`, `cli.py`, `redteam/sandbox.py` `Blob`/`Mapping`) and expanded `[tool.pyright]` in `pyproject.toml` to cover all of `src/`.
+- Added coverage baseline enforcement (`[tool.coverage.report]` `fail_under = 82`, measured `86%` offline baseline) and `[tool.bandit]` + `[tool.mutmut]` configurations in `pyproject.toml`, plus dev tools `bandit`, `pip-audit`, and `pre-commit`.
+- Added SHA-pinned, `permissions: contents: read` GitHub Actions workflows: `.github/workflows/ci.yml` (`ubuntu-latest` + `windows-latest`, Python `3.11`-`3.13`, `ruff`, `pyright`, `pytest --cov`, `demo --mock`, `trap-test --mock`, seeded mock `redteam`), `.github/workflows/security.yml` (`bandit`, `pip-audit`, `gitleaks`, `dependency-review-action`), `.github/workflows/live-manual.yml` (`workflow_dispatch` only), and Linux-only weekly/manual `.github/workflows/mutation.yml` targeting `safety/policy.py` and `safety/firewall.py`.
+- Added `.pre-commit-config.yaml`, `.gitleaks.toml` (synthetic test/canary allowlist), `.github/dependabot.yml`, and `tests/test_p5a_ci_config.py`.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added (P4e - Optional frontmatter source extraction)

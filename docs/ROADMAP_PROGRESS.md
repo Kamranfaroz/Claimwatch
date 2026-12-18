@@ -1,21 +1,20 @@
 # Claimwatch Roadmap Progress
 
-Last updated: 2026-12-18 | Current stage: **Stage 2 COMPLETE (`feat/v0.3.0` @ `v0.3.0` candidate) - HARD STOP waiting for "go stage 3"**
+Last updated: 2026-12-18 | Current stage: **Stage 3 (`feat/v0.4.0`) - P5a CI & security complete, awaiting commit approval**
 
 ## Done
 - **Stage 0 (`main` @ `v0.2.0`):** Cleaned stray redteam outputs, promoted 2 regression fixtures, verified 0 secrets in git history, tagged `v0.1-agentware-submission` and `v0.2.0`.
 - **Stage 1 (`main` @ `v0.2.1`):** Completed P0, Firewall Policy, P1, P2, and P3; passed offline suite + live Gemini tests (`gemini-2.5-flash` / `gemini-3.5-flash-lite`), merged and tagged `v0.2.1`.
-- **Stage 2 / P4a (`feat/v0.3.0` @ `c5d25b0`):** Human-only `claimwatch apply --run <id>` & `--undo`, `CLAIMWATCH_HOME` manifests/backups/journals, drift/symlink checks, and BOM/CRLF preservation (`73 passed`).
-- **Stage 2 / P4b (`feat/v0.3.0` @ `3d5e7fd`):** Opt-in Wayback Machine fallback (`ENABLE_WAYBACK_FALLBACK=false`, `<= 5s` timeout, fail-soft, negative cache, side-by-side archived links) plus URL sanitizer and tripwire budget fixes (`77 passed`).
-- **Stage 2 / P4c (`feat/v0.3.0` @ `6f7e175`):** Incremental verification cache (`PROMPT_VERSION`/`FIREWALL_VERSION` keyed verdicts, TTL + dead-link shorter TTL, stale-while-error, conditional `304` when headers exist, and cache savings counters; `84 passed`).
-- **Stage 2 / P4d (`feat/v0.3.0`):** Watch single-instance lock (`msvcrt`/`fcntl`), debounce, atomic `run_state.json`, `claimwatch run --continue <run_id>`, and Task Scheduler / systemd docs (`89 passed`).
-- **Stage 2 / P4e (`feat/v0.3.0`):** Optional `--frontmatter-keys` stdlib extraction routed strictly through the firewall (`is_user_note=False`), version bumped to `0.3.0`, README & CHANGELOG updated.
+- **Stage 2 (`main` @ `v0.3.0`):** Completed P4a (`apply`/`--undo`), P4b (opt-in Wayback), P4c (incremental verification cache), P4d (watch OS lock, debounce, `run --continue`), and P4e (`--frontmatter-keys`), merged and tagged `v0.3.0` (`81bacd9`).
 
 ## In Progress
-- None (Stage 2 verification complete; ready to commit & await `"go stage 3"`).
+- **Stage 3 / P5a (`feat/v0.4.0`):** Expanded `pyright` to full `src/` (`0` errors), added `ci.yml`, `security.yml`, `live-manual.yml`, `mutation.yml` (all SHA-pinned, `contents: read`), `.pre-commit-config.yaml`, `.gitleaks.toml`, `dependabot.yml`, and coverage gate (`fail_under = 82` on `86%` baseline).
 
 ## Blocked / Waiting on Approval
-- Wait for user approval to commit P4d + P4e on `feat/v0.3.0`, merge/tag `v0.3.0`, and reply `"go stage 3"` before starting Stage 3.
+- Wait for user approval before committing P5a on `feat/v0.4.0`.
 
 ## Next
-- **Stage 3 (`v0.4.0` on `feat/v0.4.0`):** P5a CI/security/mutation workflows, P5b scaled redteam (`200+` mock + curated live), P5c THREAT_MODEL/SECURITY/README polish, P5d wheel packaging, and P5e release checklist.
+- **Stage 3 / P5b:** Scaled deterministic mock redteam (`200+` attacks, `BREACH = 0`), curated live redteam slice, `PARTIAL` triage, `tests/redteam/corpus.jsonl`, and `docs/redteam/v0.4.0.md`.
+- **Stage 3 / P5c:** `THREAT_MODEL.md`, `SECURITY.md`, Mermaid diagram & `README.md` refresh with generated `eval` numbers, `CONTRIBUTING.md`, issue/PR templates, and `scripts/demo_script.md`.
+- **Stage 3 / P5d:** `pyproject.toml` package data (`sample_vault`, `fixtures`), `python -m build` + `twine check`, fresh venv wheel smoke test, release workflow.
+- **Stage 3 / P5e:** Full audit, `docs/RELEASE_CHECKLIST.md`, bump to `0.4.0`, final hard stop.

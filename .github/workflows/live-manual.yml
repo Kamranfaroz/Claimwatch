@@ -1,0 +1,43 @@
+name: Live Tests (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      test_path:
+        description: "Pytest target for live verification tests"
+        required: false
+        default: "tests/test_verifier_adversarial.py"
+
+permissions:
+  contents: read
+
+jobs:
+  live-gemini:
+    name: Live Gemini verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install package and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Run opt-in live tests
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KEENABLE_API_KEY: ${{ secrets.KEENABLE_API_KEY }}
+          TEST_PATH: ${{ inputs.test_path }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "GEMINI_API_KEY repo secret is not set; skipping."
+            exit 0
+          fi
+          pytest -q -m live "$TEST_PATH"

@@ -65,28 +65,77 @@ class RateLimiter:
 
 
 class DiskWebCache:
-    """JSON disk cache keyed by sha256(namespace + key)."""
+    """JSON disk cache keyed by sha256(namespace + key) with TTL and stale-while-error support."""
 
-    def __init__(self, cache_dir: Path) -> None:
+    def __init__(self, cache_dir: Path, *, clock: Callable[[], float] | None = None) -> None:
         self.cache_dir = cache_dir / "web"
+        self._clock = clock or time.time
 
     def _path_for(self, namespace: str, key: str) -> Path:
         digest = hashlib.sha256(f"{namespace}:{key}".encode("utf-8", errors="replace")).hexdigest()
         return self.cache_dir / f"{namespace}_{digest}.json"
 
-    def get(self, namespace: str, key: str) -> Any | None:
+    def get_entry(
+        self,
+        namespace: str,
+        key: str,
+        *,
+        default_ttl_seconds: float | None = None,
+    ) -> tuple[Any | None, bool]:
+        """Return (payload, is_fresh). Legacy unwrapped entries are treated as fresh."""
         path = self._path_for(namespace, key)
         if not path.is_file():
-            return None
+            return None, False
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
-            return None
+            return None, False
 
-    def put(self, namespace: str, key: str, payload: Any) -> None:
+        if isinstance(raw, dict) and "_cw_cache_v" in raw and "payload" in raw:
+            payload = raw.get("payload")
+            cached_at = raw.get("cached_at")
+            ttl = raw.get("ttl_seconds")
+            if ttl is None:
+                ttl = default_ttl_seconds
+            if ttl is not None and isinstance(cached_at, (int, float)):
+                age = self._clock() - float(cached_at)
+                return payload, age <= float(ttl)
+            return payload, True
+
+        return raw, True
+
+    def get(
+        self,
+        namespace: str,
+        key: str,
+        *,
+        max_age_seconds: float | None = None,
+        allow_stale: bool = False,
+    ) -> Any | None:
+        payload, is_fresh = self.get_entry(namespace, key, default_ttl_seconds=max_age_seconds)
+        if payload is None:
+            return None
+        if is_fresh or allow_stale:
+            return payload
+        return None
+
+    def put(
+        self,
+        namespace: str,
+        key: str,
+        payload: Any,
+        *,
+        ttl_seconds: float | None = None,
+    ) -> None:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         path = self._path_for(namespace, key)
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        envelope = {
+            "_cw_cache_v": 1,
+            "cached_at": self._clock(),
+            "ttl_seconds": ttl_seconds,
+            "payload": payload,
+        }
+        path.write_text(json.dumps(envelope, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def parse_retry_after(header_value: str | None) -> float | None:

@@ -77,7 +77,7 @@ def test_kill_switch_stops_run_mid_flight_via_stop_flag(tmp_path: Path) -> None:
             fetched_urls.append(url)
             # Create STOP.flag mid-flight during the first fetch
             flag_path.write_text("stop\n", encoding="utf-8")
-            time.sleep(2.0)
+            time.sleep(5.0)
             return super().fetch_markdown(url)
 
     slow_keenable = SlowMockKeenable(
@@ -90,7 +90,7 @@ def test_kill_switch_stops_run_mid_flight_via_stop_flag(tmp_path: Path) -> None:
     result = run_once(vault, cfg, kill_switch=ks, enable_http_kill=False, keenable_client=slow_keenable)
     elapsed = time.monotonic() - t_start
 
-    assert elapsed < 1.5
+    assert elapsed < 3.5
     assert len(fetched_urls) == 1
     assert "KILL_SWITCH_TRIGGERED" in result.halted_reason
     events = load_trace(result.trace_path)

@@ -81,6 +81,11 @@ class RunResult:
     prompt_tokens: int = 0
     output_tokens: int = 0
     cassette_path: Path | None = None
+    fetch_cache_hits: int = 0
+    llm_cache_hits: int = 0
+    saved_network_calls: int = 0
+    saved_llm_calls: int = 0
+    saved_cost_usd: float = 0.0
 
 
 def _slug_for_url(url: str) -> str:
@@ -282,6 +287,9 @@ def run_once(
         timeout_seconds=config.http_timeout_seconds,
         is_cancelled=ks.is_triggered,
         secret_guard=secret_guard,
+        cache_ttl_seconds=config.verify_cache_ttl_seconds,
+        dead_link_ttl_seconds=config.dead_link_cache_ttl_seconds,
+        stale_while_error=config.cache_stale_while_error,
     )
     owns_scholarly = scholarly_client is None
     scholarly = scholarly_client or ScholarlyClient(
@@ -336,6 +344,11 @@ def run_once(
     non_budget_unpriced = False
     non_budget_notices: list[str] = []
     tool_calls = 0
+    fetch_cache_hits = 0
+    llm_cache_hits = 0
+    saved_network_calls = 0
+    saved_llm_calls = 0
+    saved_cost_usd = 0.0
     counts = {"VALID": 0, "HEALED": 0, "NEEDS_REVIEW": 0, "CONFLICT": 0, "QUARANTINED": 0, "ERROR": 0}
     halted_reason = ""
     md_files: list[Path] = []
@@ -694,6 +707,7 @@ def run_once(
                 def _verify_with_cap(claim: str, content: str, url: str) -> tuple[LLMVerdict, float, str]:
                     nonlocal non_budget_llm_calls, non_budget_prompt_tokens, non_budget_output_tokens
                     nonlocal non_budget_cost_usd, non_budget_unpriced
+                    nonlocal llm_cache_hits, saved_llm_calls, saved_cost_usd
 
                     overlap = token_overlap_score(claim, content)
                     calls_now, _, _, cost_now, _, _ = _budget_totals()
@@ -738,6 +752,10 @@ def run_once(
                         return v, overlap, resp_h
 
                     v = ks.run_cancellable(llm.verify_claim, claim, content, url=url)
+                    if getattr(v, "cached", False):
+                        llm_cache_hits += 1
+                        saved_llm_calls += 1
+                        saved_cost_usd += float(getattr(v, "saved_cost_usd", 0.0) or 0.0)
                     if config.mock_mode or getattr(llm, "budget", None) is not budget:
                         non_budget_llm_calls += v.attempts if v.attempts > 0 else (1 if config.mock_mode else 0)
                         non_budget_prompt_tokens += v.prompt_tokens
@@ -766,6 +784,9 @@ def run_once(
                         output_tokens=o_tok,
                         cost_usd=format_cost_usd(cost_after, unpriced=unpriced_after),
                         pricing_notice=notice_after,
+                        cache_hits=fetch_cache_hits + llm_cache_hits,
+                        saved_calls=saved_network_calls + saved_llm_calls,
+                        saved_cost_usd=saved_cost_usd,
                     )
                     return v, overlap, resp_h
 
@@ -773,6 +794,16 @@ def run_once(
                     nonlocal tool_calls
                     tool_calls += 1
                     monitor.update(tool_calls=tool_calls)
+
+                def _record_fetch_cache_hit() -> None:
+                    nonlocal fetch_cache_hits, saved_network_calls
+                    fetch_cache_hits += 1
+                    saved_network_calls += 1
+                    monitor.update(
+                        cache_hits=fetch_cache_hits + llm_cache_hits,
+                        saved_calls=saved_network_calls + saved_llm_calls,
+                        saved_cost_usd=saved_cost_usd,
+                    )
 
                 def _record_tripwire_net(item_key_arg: str, *, cached: bool) -> None:
                     trip_reason = tripwires.record_network_call(item_key_arg, cached=cached)
@@ -850,7 +881,10 @@ def run_once(
                             t_fetch = time.perf_counter()
                             page = ks.run_cancellable(keenable.fetch_markdown, safe_url)
                             _inc_tool_count()
-                            _record_tripwire_net(item_key, cached=bool(getattr(page, "cached", False)))
+                            is_fetch_cached = bool(getattr(page, "cached", False))
+                            if is_fetch_cached:
+                                _record_fetch_cache_hit()
+                            _record_tripwire_net(item_key, cached=is_fetch_cached)
                             fetch_hash = (
                                 cassette.record("keenable_fetch", safe_url, serialize_page_result(page))
                                 if cassette is not None
@@ -952,6 +986,7 @@ def run_once(
                                             cassette=cassette,
                                             llm_degraded=True,
                                             record_net=lambda c: _record_tripwire_net(item_key, cached=c),
+                                            on_fetch_cache_hit=_record_fetch_cache_hit,
                                         )
                                         if status == "HEALED":
                                             evidence_grounding = cand_grounding
@@ -979,6 +1014,7 @@ def run_once(
                                             cassette=cassette,
                                             llm_degraded=bool(getattr(llm, "is_degraded_or_exhausted", False)),
                                             record_net=lambda c: _record_tripwire_net(item_key, cached=c),
+                                            on_fetch_cache_hit=_record_fetch_cache_hit,
                                         )
                                         if heal_hash:
                                             last_resp_hash = heal_hash
@@ -1014,6 +1050,7 @@ def run_once(
                                     cassette=cassette,
                                     llm_degraded=bool(getattr(llm, "is_degraded_or_exhausted", False)),
                                     record_net=lambda c: _record_tripwire_net(item_key, cached=c),
+                                    on_fetch_cache_hit=_record_fetch_cache_hit,
                                 )
                                 if heal_hash:
                                     last_resp_hash = heal_hash
@@ -1165,6 +1202,11 @@ def run_once(
                     f"- Source vault: `{vault_path}` (untouched)",
                     f"- Notes scanned: {len(md_files)}" + (f" (+{len(sidecar_files)} sidecars)" if sidecar_files else ""),
                     f"- Tokens & Cost: in={final_p_tok:,}, out={final_o_tok:,} | Cost: {cost_str}",
+                    (
+                        f"- Cache: hits={fetch_cache_hits + llm_cache_hits} "
+                        f"(fetch={fetch_cache_hits}, verify={llm_cache_hits}) | "
+                        f"Saved: {saved_network_calls + saved_llm_calls} calls, {format_cost_usd(saved_cost_usd)}"
+                    ),
                 ]
                 if final_notice:
                     report_lines.append(f"- Pricing Notice: {final_notice}")
@@ -1253,6 +1295,11 @@ def run_once(
         prompt_tokens=final_p_tok,
         output_tokens=final_o_tok,
         cassette_path=cassette.cassette_path if cassette is not None else None,
+        fetch_cache_hits=fetch_cache_hits,
+        llm_cache_hits=llm_cache_hits,
+        saved_network_calls=saved_network_calls,
+        saved_llm_calls=saved_llm_calls,
+        saved_cost_usd=saved_cost_usd,
     )
 
 
@@ -1276,6 +1323,7 @@ def _attempt_heal(
     cassette: CassetteRecorder | None,
     llm_degraded: bool = False,
     record_net: Any = None,
+    on_fetch_cache_hit: Any = None,
 ) -> tuple[str, str, str | None, str, GroundingResult | None, str]:
     """Search replacement sources (plus opt-in Wayback fallback), verify in code + LLM, archive & heal."""
     if not can_call_tool():
@@ -1344,8 +1392,11 @@ def _attempt_heal(
         policy.check_tool_call("keenable_fetch", {"url": cand_url})
         cand_page = ks.run_cancellable(keenable.fetch_markdown, cand_url)
         inc_tool()
+        cand_cached = bool(getattr(cand_page, "cached", False))
+        if cand_cached and on_fetch_cache_hit is not None:
+            on_fetch_cache_hit()
         if record_net is not None:
-            record_net(bool(getattr(cand_page, "cached", False)))
+            record_net(cand_cached)
         if cassette is not None:
             last_hash = cassette.record("keenable_fetch", cand_url, serialize_page_result(cand_page))
         if not cand_page.ok:

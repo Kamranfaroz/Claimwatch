@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+from urllib.parse import urlsplit, urlunsplit
+
+from claimwatch.safety.firewall import FIREWALL_VERSION
+
+PROMPT_VERSION: str = "2026-04-p4c-v1"
 
 
 @dataclass(frozen=True)
@@ -29,6 +35,8 @@ class LLMVerdict:
     degraded: bool = False
     raw_response: str = ""
     quote: str = ""
+    saved_cost_usd: float = 0.0
+    stale_cache: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -86,13 +94,78 @@ def compute_prompt_hash(prompt: str, content: str) -> str:
     return h.hexdigest()
 
 
+def canonicalize_cache_url(url: str) -> str:
+    """Normalize scheme/host case, strip default ports (80/443), and drop fragment; keep path+query intact."""
+    raw = url.strip()
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return raw
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if not host:
+        return raw
+    host_fmt = f"[{host}]" if ":" in host else host
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if port is None or (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        netloc = host_fmt
+    else:
+        netloc = f"{host_fmt}:{port}"
+    if parts.username:
+        auth = parts.username if parts.password is None else f"{parts.username}:{parts.password}"
+        netloc = f"{auth}@{netloc}"
+    return urlunsplit((scheme, netloc, parts.path, parts.query, ""))
+
+
+def compute_verification_cache_key(
+    *,
+    claim: str,
+    url: str,
+    page_content: str,
+    verifier_model: str,
+    prompt_version: str = PROMPT_VERSION,
+    firewall_version: str = FIREWALL_VERSION,
+) -> str:
+    """Build deterministic verification cache key bound to claim, URL, page bytes, model, and prompt/firewall versions."""
+    payload = {
+        "claim_sha256": hashlib.sha256(claim.encode("utf-8", errors="replace")).hexdigest(),
+        "url": canonicalize_cache_url(url),
+        "page_sha256": hashlib.sha256(page_content.encode("utf-8", errors="replace")).hexdigest(),
+        "verifier_model": verifier_model,
+        "prompt_version": prompt_version,
+        "firewall_version": firewall_version,
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _is_non_cacheable_verdict(verdict: LLMVerdict) -> bool:
+    if verdict.degraded or verdict.model_used == "conservative-degraded":
+        return True
+    tier_lower = (verdict.tier or "").strip().lower()
+    return tier_lower.startswith(("degraded", "error", "quarantin"))
+
+
 class DiskLLMCache:
-    """Simple JSON disk cache keyed by sha256(prompt + content)."""
+    """JSON disk cache for verification verdicts with TTL, stale-while-error, and safety exclusions."""
 
-    def __init__(self, cache_dir: Path) -> None:
+    def __init__(
+        self,
+        cache_dir: Path,
+        *,
+        ttl_seconds: int = 7 * 86400,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
         self.cache_dir = cache_dir / "llm"
+        self.ttl_seconds = max(1, int(ttl_seconds))
+        self._clock = clock or time.time
 
-    def get(self, key: str) -> LLMVerdict | None:
+    def get(self, key: str, *, allow_stale: bool = False) -> LLMVerdict | None:
         path = self.cache_dir / f"{key}.json"
         if not path.is_file():
             return None
@@ -100,13 +173,24 @@ class DiskLLMCache:
             data = json.loads(path.read_text(encoding="utf-8"))
             if bool(data.get("degraded", False)):
                 return None
+            orig_tier = str(data.get("tier", "cache"))
+            if str(data.get("model_used", "")) == "conservative-degraded" or orig_tier.lower().startswith(
+                ("degraded", "error", "quarantin")
+            ):
+                return None
+            cached_at = float(data.get("cached_at", 0.0) or 0.0)
+            age = self._clock() - cached_at
+            is_stale = age > self.ttl_seconds
+            if is_stale and not allow_stale:
+                return None
+            saved_cost = float(data.get("saved_cost_usd", data.get("cost_usd", 0.0)) or 0.0)
             return LLMVerdict(
                 supports=bool(data["supports"]),
                 confidence=float(data["confidence"]),
                 reason=str(data["reason"]),
                 summary=str(data.get("summary", "")),
                 model_used=str(data.get("model_used", "cached")),
-                tier=str(data.get("tier", "cache")),
+                tier=(f"{orig_tier}-stale-cache" if is_stale else orig_tier),
                 cached=True,
                 prompt_tokens=int(data.get("prompt_tokens", 0) or 0),
                 output_tokens=int(data.get("output_tokens", 0) or 0),
@@ -118,14 +202,30 @@ class DiskLLMCache:
                 degraded=False,
                 raw_response=str(data.get("raw_response", "")),
                 quote=str(data.get("quote", "")),
+                saved_cost_usd=saved_cost,
+                stale_cache=is_stale,
             )
         except Exception:
             return None
 
-    def put(self, key: str, verdict: LLMVerdict) -> None:
+    def put(
+        self,
+        key: str,
+        verdict: LLMVerdict,
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> bool:
+        if _is_non_cacheable_verdict(verdict):
+            return False
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         path = self.cache_dir / f"{key}.json"
-        path.write_text(json.dumps(verdict.to_dict(), indent=2), encoding="utf-8")
+        record = verdict.to_dict()
+        record["cached_at"] = self._clock()
+        record["saved_cost_usd"] = float(verdict.cost_usd)
+        if metadata:
+            record["metadata"] = dict(metadata)
+        path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        return True
 
 
 class LLMClient(ABC):

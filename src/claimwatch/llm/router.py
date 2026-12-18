@@ -8,7 +8,13 @@ from dataclasses import replace
 from typing import Callable
 
 from claimwatch.config import Config
-from claimwatch.llm.base import DiskLLMCache, LLMClient, LLMVerdict, compute_prompt_hash
+from claimwatch.llm.base import (
+    PROMPT_VERSION,
+    DiskLLMCache,
+    LLMClient,
+    LLMVerdict,
+    compute_verification_cache_key,
+)
 from claimwatch.llm.gemini import GeminiLLMClient, RateLimitOrTransientError
 from claimwatch.llm.mock import MockLLMClient
 from claimwatch.llm.openai_compat import OpenAICompatLLMClient
@@ -19,6 +25,7 @@ from claimwatch.llm.pricing import (
     estimate_cost,
     estimate_min_prompt_cost_usd,
 )
+from claimwatch.safety.firewall import FIREWALL_VERSION
 from claimwatch.safety.killswitch import KillSwitchTriggered
 from claimwatch.safety.tripwires import SecretExfilError, build_secret_guard
 from claimwatch.tools.rate_limit import compute_backoff_seconds
@@ -42,6 +49,9 @@ class ResilientLLMRouter(LLMClient):
         is_cancelled: Callable[[], bool] | None = None,
         input_cost_per_1m_usd: float | None = None,
         output_cost_per_1m_usd: float | None = None,
+        prompt_version: str = PROMPT_VERSION,
+        firewall_version: str = FIREWALL_VERSION,
+        stale_while_error: bool = True,
     ) -> None:
         self.primary = primary
         self.fallback = fallback
@@ -55,8 +65,14 @@ class ResilientLLMRouter(LLMClient):
         self._is_cancelled = is_cancelled
         self.input_cost_per_1m_usd = input_cost_per_1m_usd
         self.output_cost_per_1m_usd = output_cost_per_1m_usd
+        self.prompt_version = prompt_version
+        self.firewall_version = firewall_version
+        self.stale_while_error = stale_while_error
         self.switches: list[tuple[str, str]] = []
         self._consecutive_degraded = False
+        self.cache_hits = 0
+        self.saved_llm_calls = 0
+        self.saved_cost_usd = 0.0
 
     @classmethod
     def from_config(
@@ -68,7 +84,7 @@ class ResilientLLMRouter(LLMClient):
         sleeper: Callable[[float], None] | None = None,
         is_cancelled: Callable[[], bool] | None = None,
     ) -> "ResilientLLMRouter":
-        cache = DiskLLMCache(config.cache_dir)
+        cache = DiskLLMCache(config.cache_dir, ttl_seconds=config.verify_cache_ttl_seconds)
         if config.mock_mode:
             return cls(
                 primary=None,
@@ -82,6 +98,7 @@ class ResilientLLMRouter(LLMClient):
                 is_cancelled=is_cancelled,
                 input_cost_per_1m_usd=config.input_cost_per_1m_usd,
                 output_cost_per_1m_usd=config.output_cost_per_1m_usd,
+                stale_while_error=config.cache_stale_while_error,
             )
 
         guard = build_secret_guard(
@@ -142,6 +159,7 @@ class ResilientLLMRouter(LLMClient):
             is_cancelled=is_cancelled,
             input_cost_per_1m_usd=config.input_cost_per_1m_usd,
             output_cost_per_1m_usd=config.output_cost_per_1m_usd,
+            stale_while_error=config.cache_stale_while_error,
         )
 
     def close(self) -> None:
@@ -287,11 +305,22 @@ class ResilientLLMRouter(LLMClient):
         if self.primary is None:
             return self._conservative_degraded("No live LLM provider configured", 0)
 
-        cache_key = compute_prompt_hash(f"{url}\n{claim}", page_markdown[:6000])
+        verifier_model = str(getattr(self.primary, "model_name", "unknown"))
+        cache_key = compute_verification_cache_key(
+            claim=claim,
+            url=url,
+            page_content=page_markdown,
+            verifier_model=verifier_model,
+            prompt_version=self.prompt_version,
+            firewall_version=self.firewall_version,
+        )
         if self.cache is not None:
-            cached = self.cache.get(cache_key)
+            cached = self.cache.get(cache_key, allow_stale=False)
             if cached is not None:
                 self._consecutive_degraded = False
+                self.cache_hits += 1
+                self.saved_llm_calls += 1
+                self.saved_cost_usd += cached.saved_cost_usd
                 return cached
 
         attempts_counter = [0]
@@ -327,5 +356,15 @@ class ResilientLLMRouter(LLMClient):
             except Exception as fb_exc:
                 self._check_cancelled("cancelled after fallback failure")
                 failure_summary = f"Fallback failed: {fb_exc}"
+
+        if self.stale_while_error and self.cache is not None:
+            stale = self.cache.get(cache_key, allow_stale=True)
+            if stale is not None:
+                self._consecutive_degraded = False
+                self._record_switch("stale_cache", failure_summary or "Upstream verifier unavailable")
+                self.cache_hits += 1
+                self.saved_llm_calls += 1
+                self.saved_cost_usd += stale.saved_cost_usd
+                return stale
 
         return self._conservative_degraded(failure_summary or "Primary and fallback failed", attempts_counter[0])

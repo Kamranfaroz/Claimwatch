@@ -13,6 +13,7 @@ from pathlib import Path
 
 from claimwatch.safety.markdown_blocks import MarkdownSpan, blank_spans, parse_markdown_blocks
 
+FIREWALL_VERSION: str = "2026-04-p4c-v1"
 MAX_CONTENT_BYTES = 256 * 1024
 
 _ZERO_WIDTH_CHARS = ("\u200b", "\u200c", "\u200d", "\ufeff", "\u202e", "\u202d", "\u2060")

@@ -63,6 +63,9 @@ class LiveMonitor:
         self.output_tokens: int = 0
         self.cost_usd: str = "$0.00"
         self.pricing_notice: str = ""
+        self.cache_hits: int = 0
+        self.saved_calls: int = 0
+        self.saved_cost_usd: float = 0.0
         self.kill_status: str = "ARMED"
         self.counts: dict[str, int] = {
             "VALID": 0,
@@ -99,6 +102,9 @@ class LiveMonitor:
         output_tokens: int | None = None,
         cost_usd: str | None = None,
         pricing_notice: str | None = None,
+        cache_hits: int | None = None,
+        saved_calls: int | None = None,
+        saved_cost_usd: float | None = None,
         kill_status: str | None = None,
         counts: dict[str, int] | None = None,
         entry: MonitorEntry | None = None,
@@ -121,6 +127,12 @@ class LiveMonitor:
             self.cost_usd = cost_usd
         if pricing_notice is not None:
             self.pricing_notice = pricing_notice
+        if cache_hits is not None:
+            self.cache_hits = cache_hits
+        if saved_calls is not None:
+            self.saved_calls = saved_calls
+        if saved_cost_usd is not None:
+            self.saved_cost_usd = saved_cost_usd
         if kill_status is not None:
             self.kill_status = kill_status
         if counts is not None:
@@ -156,6 +168,7 @@ class LiveMonitor:
             f"[bold]Counts:[/bold] VALID={self.counts['VALID']} HEALED={self.counts['HEALED']} "
             f"REVIEW={self.counts['NEEDS_REVIEW']} CONFLICT={self.counts['CONFLICT']} "
             f"QUARANTINED={self.counts['QUARANTINED']} ERROR={self.counts['ERROR']}\n"
+            f"[bold]Cache:[/bold] {self.cache_hits} hits (saved {self.saved_calls} calls, {format_cost_usd(self.saved_cost_usd)})\n"
             f"[bold]Kill switch:[/bold] [{kill_style}]{self.kill_status}[/{kill_style}] ({self.kill_hint})"
         )
         if self.pricing_notice:

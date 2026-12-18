@@ -107,6 +107,9 @@ class Config:
     home_dir: Path | None = None
     enable_wayback_fallback: bool = False
     wayback_timeout_seconds: float = 4.0
+    verify_cache_ttl_seconds: int = 7 * 86400
+    dead_link_cache_ttl_seconds: int = 86400
+    cache_stale_while_error: bool = True
 
     @property
     def effective_home_dir(self) -> Path:
@@ -156,6 +159,9 @@ class Config:
         audit_fsync = raw_fsync if raw_fsync in {"always", "critical"} else "always"
         enable_wayback = _bool_env(merged, "ENABLE_WAYBACK_FALLBACK", False)
         wayback_timeout = min(5.0, max(0.5, _float_env(merged, "WAYBACK_TIMEOUT_SECONDS", 4.0)))
+        verify_cache_ttl = _int_env(merged, "VERIFY_CACHE_TTL_SECONDS", 7 * 86400)
+        dead_link_cache_ttl = _int_env(merged, "DEAD_LINK_CACHE_TTL_SECONDS", 86400)
+        stale_while_error = _bool_env(merged, "CACHE_STALE_WHILE_ERROR", True)
 
         return cls(
             project_root=root,
@@ -181,4 +187,7 @@ class Config:
             audit_fsync=audit_fsync,
             enable_wayback_fallback=enable_wayback,
             wayback_timeout_seconds=wayback_timeout,
+            verify_cache_ttl_seconds=verify_cache_ttl,
+            dead_link_cache_ttl_seconds=dead_link_cache_ttl,
+            cache_stale_while_error=stale_while_error,
         )

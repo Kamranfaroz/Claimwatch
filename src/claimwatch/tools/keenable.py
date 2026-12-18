@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -43,6 +44,10 @@ class PageResult:
     status: int = 200
     error: str = ""
     cached: bool = False
+    etag: str = ""
+    last_modified: str = ""
+    content_hash: str = ""
+    stale_cache: bool = False
 
 
 class KeenableClient:
@@ -63,6 +68,10 @@ class KeenableClient:
         is_cancelled: Callable[[], bool] | None = None,
         base_url: str | None = None,
         secret_guard: SecretHostBindingGuard | None = None,
+        cache_ttl_seconds: int = 7 * 86400,
+        dead_link_ttl_seconds: int = 86400,
+        stale_while_error: bool = True,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self.api_key = api_key.strip()
         self.fixtures_dir = fixtures_dir
@@ -71,7 +80,10 @@ class KeenableClient:
         self.base_url = env_base or KEENABLE_BASE_URL
         self._use_stub = bool(env_base)
         self.limiter = limiter or RateLimiter(max_per_second=5.0, max_per_hour=500)
-        self.cache = DiskWebCache(cache_dir)
+        self.cache = DiskWebCache(cache_dir, clock=clock)
+        self.cache_ttl_seconds = max(1, int(cache_ttl_seconds))
+        self.dead_link_ttl_seconds = max(1, int(dead_link_ttl_seconds))
+        self.stale_while_error = stale_while_error
         self._http = http_client or httpx.Client(timeout=timeout_seconds)
         self._owns_http = http_client is None
         self._sleeper = sleeper or time.sleep
@@ -239,24 +251,38 @@ class KeenableClient:
                 raise KillSwitchTriggered("cancelled during Keenable search") from exc
             return self._fixture_search(query_clean, max_results, tier="fixture-fallback(error)")
 
+    def _page_from_cached(self, cached: dict, *, stale: bool = False) -> PageResult:
+        base_tier = str(cached.get("tier", "keenable"))
+        tier = f"{base_tier}-stale-cache" if stale else f"{base_tier}-cache"
+        return PageResult(
+            url=str(cached["url"]),
+            title=str(cached.get("title", "")),
+            content=str(cached.get("content", "")),
+            tier=tier,
+            ok=bool(cached.get("ok", True)),
+            status=int(cached.get("status", 200)),
+            error=str(cached.get("error", "")),
+            cached=True,
+            etag=str(cached.get("etag", "")),
+            last_modified=str(cached.get("last_modified", "")),
+            content_hash=str(cached.get("content_hash", "")),
+            stale_cache=stale,
+        )
+
     def fetch_markdown(self, url: str) -> PageResult:
         safe_url = validate_url(url)
 
         if self.mock_mode and not self._use_stub:
             return self._fixture_fetch(safe_url, tier="mock")
 
-        cached = self.cache.get("keenable_fetch", safe_url)
-        if isinstance(cached, dict) and not self._use_stub:
-            return PageResult(
-                url=cached["url"],
-                title=cached.get("title", ""),
-                content=cached.get("content", ""),
-                tier=f"{cached.get('tier', 'keenable')}-cache",
-                ok=bool(cached.get("ok", True)),
-                status=int(cached.get("status", 200)),
-                error=str(cached.get("error", "")),
-                cached=True,
-            )
+        cached_entry: dict | None = None
+        is_fresh = False
+        if not self._use_stub:
+            raw_cached, is_fresh = self.cache.get_entry("keenable_fetch", safe_url)
+            if isinstance(raw_cached, dict):
+                cached_entry = raw_cached
+                if is_fresh:
+                    return self._page_from_cached(cached_entry, stale=False)
 
         if self.api_key and not self._use_stub:
             endpoint = "/fetch"
@@ -267,11 +293,29 @@ class KeenableClient:
             headers = {"X-Keenable-Title": APP_TITLE, "Content-Type": "application/json"}
             tier = "sandbox-stub" if self._use_stub else "keenable-keyless"
 
+        # Conditional headers are sent only when a cached entry previously recorded ETag / Last-Modified.
+        if cached_entry is not None and cached_entry.get("ok"):
+            if cached_entry.get("etag"):
+                headers["If-None-Match"] = str(cached_entry["etag"])
+            if cached_entry.get("last_modified"):
+                headers["If-Modified-Since"] = str(cached_entry["last_modified"])
+
         payload = {"urls": [safe_url], "content": {"max_chars": 12000}}
 
         try:
             resp = self._post_with_retry(endpoint, headers, payload)
+            if resp.status_code == 304 and cached_entry is not None and cached_entry.get("ok"):
+                self.cache.put("keenable_fetch", safe_url, cached_entry, ttl_seconds=self.cache_ttl_seconds)
+                return self._page_from_cached(cached_entry, stale=False)
+
             if resp.status_code != 200:
+                if (
+                    self.stale_while_error
+                    and cached_entry is not None
+                    and cached_entry.get("ok")
+                    and (resp.status_code == 429 or resp.status_code >= 500)
+                ):
+                    return self._page_from_cached(cached_entry, stale=True)
                 if not self._use_stub and resp.status_code in {402, 429}:
                     return self._fixture_fetch(
                         safe_url,
@@ -291,6 +335,8 @@ class KeenableClient:
             data = resp.json()
             entries = data.get("results", [])
             if not entries:
+                if self.stale_while_error and cached_entry is not None and cached_entry.get("ok"):
+                    return self._page_from_cached(cached_entry, stale=True)
                 return PageResult(
                     url=safe_url,
                     title="",
@@ -301,6 +347,8 @@ class KeenableClient:
                     error="Empty results from Keenable",
                 )
             item = entries[0]
+            resp_etag = str(resp.headers.get("ETag", "")).strip()
+            resp_last_mod = str(resp.headers.get("Last-Modified", "")).strip()
             if "error" in item and item["error"]:
                 err = item["error"]
                 result = PageResult(
@@ -312,22 +360,31 @@ class KeenableClient:
                     status=int(err.get("status", 404)),
                     error=f"{err.get('code', 'fetch_error')}: {err.get('message', '')}".strip(": "),
                 )
+                ttl_for_result = self.dead_link_ttl_seconds
             else:
+                content_str = str(item.get("content", ""))
+                c_hash = hashlib.sha256(content_str.encode("utf-8", errors="replace")).hexdigest()
                 result = PageResult(
                     url=safe_url,
                     title=str(item.get("title", "")),
-                    content=str(item.get("content", "")),
+                    content=content_str,
                     tier=tier,
                     ok=True,
                     status=200,
+                    etag=resp_etag,
+                    last_modified=resp_last_mod,
+                    content_hash=c_hash,
                 )
-            self.cache.put("keenable_fetch", safe_url, asdict(result))
+                ttl_for_result = self.cache_ttl_seconds
+            self.cache.put("keenable_fetch", safe_url, asdict(result), ttl_seconds=ttl_for_result)
             return result
         except KillSwitchTriggered:
             raise
         except Exception as exc:
             if self._is_cancelled and self._is_cancelled():
                 raise KillSwitchTriggered("cancelled during Keenable fetch") from exc
+            if self.stale_while_error and cached_entry is not None and cached_entry.get("ok"):
+                return self._page_from_cached(cached_entry, stale=True)
             return self._fixture_fetch(
                 safe_url,
                 tier="fixture-fallback(network)",

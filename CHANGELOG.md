@@ -4,6 +4,12 @@ All notable changes to Claimwatch are documented in this file.
 
 ## [Unreleased]
 
+### Added (v0.3.0 P4c - Incremental verification cache)
+- Composite verification cache key (`compute_verification_cache_key` in `src/claimwatch/llm/base.py`) binding SHA-256 of the claim, `canonicalize_cache_url(url)`, SHA-256 of the clean page content, verifier model name, `PROMPT_VERSION`, and `FIREWALL_VERSION` (`src/claimwatch/safety/firewall.py`). Any model/prompt/firewall version bump automatically invalidates stale verdicts.
+- Upgraded `DiskLLMCache` and `DiskWebCache` (`src/claimwatch/tools/rate_limit.py`) with configurable TTLs (`VERIFY_CACHE_TTL_SECONDS=604800`, shorter `DEAD_LINK_CACHE_TTL_SECONDS=86400`), stale-while-error fallback (`CACHE_STALE_WHILE_ERROR=true`), and explicit exclusion of degraded, error, or quarantined verdicts from caching.
+- `KeenableClient.fetch_markdown()` tracks `content_hash` and honors `ETag` / `Last-Modified` (`If-None-Match` / `If-Modified-Since` and `304 Not Modified`) only when the upstream response previously exposed those headers, avoiding assumptions about Keenable JSON endpoints.
+- `RunResult`, `VERIFICATION_REPORT.md`, and `LiveMonitor` (`src/claimwatch/ui/monitor.py`) now display fetch/verification cache hits, saved network/LLM calls, and estimated saved USD cost (`tests/test_p4c_cache.py`).
+
 ### Added (v0.3.0 P4b - Opt-in Wayback Machine fallback)
 - Opt-in `WaybackClient` (`src/claimwatch/tools/wayback.py`) using `https://archive.org/wayback/available` (`ENABLE_WAYBACK_FALLBACK=false` default, `WAYBACK_TIMEOUT_SECONDS=4.0` clamped `<= 5.0s`), shared `RateLimiter`, strict `archive.org` host allowlist, fail-soft handling (`503`/`529`/hangs/empty responses), and negative-result disk caching.
 - `add_archived_citation_link()` (`src/claimwatch/agent/extract.py`) and `append_archived` mode in `loop.py` and `apply.py` keep original URLs intact and insert `([archived](snapshot_url))` adjacently after running the same fetch, firewall, and verbatim-quote grounding pipeline.

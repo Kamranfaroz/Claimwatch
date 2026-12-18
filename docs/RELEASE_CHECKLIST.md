@@ -32,7 +32,7 @@ These tools are configured and pinned by 40-char commit SHAs, but were **not** i
 
 ## 4. Human Release Gates Before Tagging / Pushing
 
-- [ ] Review and approve final commit on `feat/v0.4.0`
-- [ ] Merge `feat/v0.4.0` into `main` and create annotated tag `v0.4.0`
-- [ ] Push `main` and tags (`v0.1-agentware-submission`, `v0.2.0`, `v0.2.1`, `v0.3.0`, `v0.4.0`) to GitHub when ready
+- [x] Review and approve final commit on `feat/v0.4.0`
+- [x] Merge `feat/v0.4.0` into `main` and create annotated tag `v0.4.0`
+- [x] Push `main` and tags (`v0.1-agentware-submission`, `v0.2.0`, `v0.2.1`, `v0.3.0`, `v0.4.0`) to GitHub when ready
 - [ ] Confirm whether to publish `claimwatch` on PyPI after inspecting `.github/workflows/release.yml` CI run

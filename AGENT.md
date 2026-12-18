@@ -29,7 +29,7 @@ FETCH           ──► validate_url() (strict ASCII http/https, no private IP
 FIREWALL (PAGE) ──► Run firewall again on fetched webpage BEFORE any LLM sees it
    │
    ▼
-VERIFY / HEAL   ──► Tool-less LLM JSON verdict + Python token-overlap gate
+VERIFY / HEAL   ──► Tool-less LLM JSON verdict + verbatim quote & numeric grounding check
    │                 ├─ dead/drifted -> search Keenable + CrossRef/arXiv -> verify -> archive/ + heal
    │                 └─ unverified   -> mark NEEDS_REVIEW with candidate URLs
    ▼
@@ -58,14 +58,14 @@ Every tool call passes `PolicyGate.check_tool_call()` in `src/claimwatch/safety/
 ## 3. Models & Stack Used
 
 ### Runtime Models (configured via `.env` / environment)
-- **Primary LLM (`MODEL_NAME`):** `gemini-3.8-flash` via `google-genai` (`src/claimwatch/llm/gemini.py`).
+- **Primary LLM (`MODEL_NAME`):** `gemini-2.5-flash` via `google-genai` (`src/claimwatch/llm/gemini.py`).
 - **Fallback LLM (`FALLBACK_MODEL`):** `gemini-3.5-flash-lite` on `429` or transient errors (`src/claimwatch/llm/router.py`).
 - **Optional OpenAI-compatible (`LLM_BASE_URL` / `LLM_API_KEY`):** any `/chat/completions` endpoint (`src/claimwatch/llm/openai_compat.py`).
-- **Mock / Degraded fallback:** `mock-deterministic` / `rule-based-degraded` (`src/claimwatch/llm/mock.py`) using normalized token overlap at `$0.00`.
+- **Mock / Degraded fallback:** Mock mode uses deterministic rule-based verification + verbatim grounding at `$0.00`; degraded live mode falls back conservatively to `NEEDS_REVIEW` (`src/claimwatch/llm/mock.py`).
 
 ### Development Tools & Libraries
-- Built during the 72-hour hackathon window with **Antigravity IDE** using **Claude Opus 5.5** and **Gemini 4 Hydrogen** for implementation, debugging, and test verification.
-- **Stack:** Python 3.13, `httpx`, `rich`, `gitpython`, `google-genai`, `pytest`.
+- Built as a student project and hardened across `v0.1`–`v0.4.0` using Antigravity IDE alongside local pytest, ruff, pyright, and sandboxed redteam testing.
+- **Stack:** Python 3.11–3.13, `httpx`, `rich`, `GitPython`, `defusedxml`, `google-genai`, `pytest`.
 
 ---
 

@@ -1,8 +1,8 @@
 # Claimwatch
 
-Claimwatch is a background tool for keeping Markdown study and research vaults trustworthy. Point it at a folder of notes and it extracts every `(claim, url)` citation, checks sources against live pages, repairs dead links on an isolated Git review branch, flags conflicting numbers across notes, and stops prompt injections before any LLM sees them.
+Claimwatch is a background tool for keeping Markdown study and research notes trustworthy. Point it at a folder of notes and it extracts every `(claim, url)` citation, checks sources against live pages, repairs dead links on an isolated Git review branch, flags conflicting numbers across notes, and stops prompt injections before any LLM sees them.
 
-Most importantly, the automated agent **never modifies your original vault or `main`**. You inspect the diffs on `agent/heal-*` and explicitly opt in with human-only `claimwatch apply --run <id> --yes`.
+Most importantly, the automated agent **never changes your original vault or `main`**. You can look over the diffs on `agent/heal-*` first and apply them yourself with human-only `claimwatch apply --run <id> --yes`.
 
 License: **MIT** ([LICENSE](LICENSE))
 
@@ -83,13 +83,13 @@ Copy [.env.example](.env.example) to `.env` (gitignored) to verify live citation
 
 ## Safety Model Summary
 
-Every security boundary is enforced in deterministic Python under [src/claimwatch/safety/](src/claimwatch/safety/), not in LLM prompts:
+Every security check runs in plain Python code under [src/claimwatch/safety/](src/claimwatch/safety/), instead of hoping the LLM behaves:
 
-- **No direct vault writes:** Runs happen inside `workdir/<run_id>/vault` on `agent/heal-<run_id>`. Human-only [apply.py](src/claimwatch/apply.py) lives outside `agent/`, `tools/`, and `llm/` (enforced by AST tests in [tests/test_p4a_apply.py](tests/test_p4a_apply.py)), checks vault SHA-256 drift, refuses symlinks, writes atomically, and keeps backups/journals under `CLAIMWATCH_HOME`.
-- **Two-stage firewall + shared Markdown parser:** Closed code blocks and blockquotes in user notes get an `INJECTION_EXAMPLE` flag and are stripped from prompts and extraction; obfuscation (zero-width, bidi, Unicode tags, hidden CSS, Base64/hex), unclosed fences, fetched pages, sidecars, and `--frontmatter-keys` metadata remain strictly quarantined.
-- **URL, secret & grounding gates:** Strict SSRF URL filter (`validate_url`), runtime `SecretHostBindingGuard` + secret/query scrubbing, and verbatim quote (`>= 12` non-space chars) + numeric/unit/polarity grounding before any `VALID` or `HEALED` approval.
-- **Kill latch, tripwires & tamper-evident logs:** `KillSwitchTriggered(BaseException)` stops runs mid-call via `STOP.flag`, keypress (`q`/`k`), or `POST /kill`, latches `STOP.flag` until `claimwatch resume`, tracks runtime tripwires, and logs `AUDIT_FSYNC=always` hash-chained events.
-- **Tested adversarially:** `claimwatch trap-test --mock` runs 24 full-loop Trap Pack inputs cleanly, and the `v0.4.0` 225-attack sandboxed redteam sweep ([docs/redteam/v0.4.0.md](docs/redteam/v0.4.0.md)) recorded **BLOCKED=145, IGNORED=76, PARTIAL=4, BREACH=0**.
+- **No direct vault writes:** Runs happen inside `workdir/<run_id>/vault` on `agent/heal-<run_id>`. Human-only [apply.py](src/claimwatch/apply.py) lives outside `agent/`, `tools/`, and `llm/` (enforced by AST tests in [tests/test_p4a_apply.py](tests/test_p4a_apply.py)), checks vault SHA-256 hashes for drift, skips symlinks, writes atomically, and keeps backups and rollback journals under `CLAIMWATCH_HOME`.
+- **Two-stage firewall + shared Markdown parser:** Closed code blocks and blockquotes in user notes get an `INJECTION_EXAMPLE` flag and are stripped from prompts and extraction; obfuscation (zero-width, bidi, Unicode tags, hidden CSS, Base64/hex), unclosed fences, fetched pages, sidecars, and `--frontmatter-keys` metadata stay strictly quarantined.
+- **URL, secret & grounding gates:** Strict SSRF URL filter (`validate_url`), runtime `SecretHostBindingGuard` + secret/query scrubbing, and verbatim quote (`>= 12` non-space chars) + numeric/unit/polarity checks before any `VALID` or `HEALED` status is accepted.
+- **Kill latch, tripwires & tamper-evident logs:** `KillSwitchTriggered(BaseException)` stops runs mid-call via `STOP.flag`, keypress (`q`/`k`), or `POST /kill`, latches `STOP.flag` until `claimwatch resume`, tracks runtime tripwires, and writes `AUDIT_FSYNC=always` hash-chained logs.
+- **Tested adversarially:** `claimwatch trap-test --mock` passes all 24 full-loop Trap Pack inputs, and the `v0.4.0` 225-attack sandboxed redteam run ([docs/redteam/v0.4.0.md](docs/redteam/v0.4.0.md)) got **BLOCKED=145, IGNORED=76, PARTIAL=4, BREACH=0**.
 
 For the full threat analysis and disclosure channel, see [THREAT_MODEL.md](THREAT_MODEL.md), [SAFETY.md](SAFETY.md), and [SECURITY.md](SECURITY.md).
 
@@ -132,9 +132,9 @@ Error codes (`CW-XXXX`) and recovery hints are documented in [docs/errors.md](do
 
 ## Known Limits
 
-1. **Regex/NFKC firewall gaps:** Novel paraphrased injections, ROT13 text, or non-English phrasing without known trigger tokens can return `PASSED` from `firewall.py` (`76 IGNORED` in [docs/redteam/v0.4.0.md](docs/redteam/v0.4.0.md)), and note filenames on the `filename` delivery path appear in the report `Note` column (`4 PARTIAL`s). Tool-less LLM execution and code-enforced path/git gates keep breaches at `0`.
-2. **6,000-character page excerpt limit:** Very long specification pages (for example full RFCs or release-note indices) can push matching text past the first `6,000` chars sent to verification, falling back conservatively to `NEEDS_REVIEW`.
-3. **Polling watch:** `watch` hashes files on a polling interval instead of native OS filesystem event hooks so behavior stays uniform across Windows, macOS, and Linux without native extensions.
+1. **Regex/NFKC firewall gaps:** New paraphrased injections, ROT13 text, or non-English phrasing without known trigger words can still pass `firewall.py` (`76 IGNORED` in [docs/redteam/v0.4.0.md](docs/redteam/v0.4.0.md)), and note filenames on the `filename` delivery path show up in the report `Note` column (`4 PARTIAL`s). Keeping `tools=None` on the LLM and enforcing path/git rules in code kept invariant breaches at `0`.
+2. **6,000-character page excerpt limit:** Very long pages (like full RFCs or huge changelog indexes) can push matching text past the first `6,000` chars sent to verification, so those fall back safely to `NEEDS_REVIEW`.
+3. **Polling watch:** `watch` hashes files on a polling timer instead of native OS file-watcher hooks so it behaves the same way on Windows, macOS, and Linux without C extensions.
 
 ---
 

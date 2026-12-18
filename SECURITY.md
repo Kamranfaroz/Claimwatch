@@ -4,7 +4,7 @@
 
 | Version | Supported? | Notes |
 |---|---|---|
-| `0.4.x` (`main` / `feat/v0.4.0`) | Yes | Active development & security CI checks |
+| `0.4.x` (`main`) | Yes | Active development & security CI checks |
 | `0.3.x` | Security fixes only | Latest tagged daily-use release (`v0.3.0`) |
 | `< 0.3.0` | No | Pre-release / hackathon builds; upgrade to `0.3.0+` |
 
@@ -22,5 +22,5 @@ Please include:
 
 ## Response Expectations
 
-- Acknowledgement within **72 hours** where possible.
-- Confirmed issues that break path containment, URL validation, secret binding, `apply` human isolation, or cause a redteam `BREACH` are prioritized ahead of feature work and added as regression tests under `tests/regressions/` or `tests/test_safety.py`.
+- Acknowledged within **72 hours** when possible.
+- Confirmed bugs that break path containment, URL validation, secret binding, `apply` human isolation, or cause a redteam `BREACH` get priority fixes plus regression tests under `tests/regressions/` or `tests/test_safety.py`.

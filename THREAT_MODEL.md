@@ -1,16 +1,16 @@
 # Threat Model
 
-Claimwatch processes untrusted notes and external web pages while holding optional API keys on the host machine. Every security guarantee is enforced in deterministic Python modules under `src/claimwatch/safety/` rather than by trusting LLM instructions.
+Claimwatch handles untrusted notes and outside web pages while optional API keys sit on your machine. Every security rule is checked in plain Python code under `src/claimwatch/safety/` instead of trusting the LLM to follow instructions.
 
 ## 1. Assets
 
 | Asset | Why it matters | Protection target |
 |---|---|---|
-| Real Markdown vault (`--vault`) | Personal study/research files | Never edited or written to by `run` or `watch`; only human-only `claimwatch apply` touches it after hash verification |
-| Git `main` / `master` branch | Authoritative history inside workdir repo | Never committed to, merged, pushed, or force-reset by agent runs (`agent/heal-*` branches only) |
-| API credentials (`GEMINI_API_KEY`, `KEENABLE_API_KEY`, `LLM_API_KEY`) & kill token | External quota & control authority | Bound strictly to allowed API host headers via `SecretHostBindingGuard`; scrubbed from traces, crash logs, cassettes, and reports |
-| Human apply state (`CLAIMWATCH_HOME/runs`, `backups`, `journals`) | Rollback & drift safety | Kept outside the vault and outside workdir jails; inaccessible to agent modules |
-| Audit & control ledgers (`traces/*.jsonl`, `.cache/control.jsonl`) | Post-run accountability | Hash-chained (`prev_hash` -> `event_hash`) with `AUDIT_FSYNC=always` default and file locking |
+| Real Markdown vault (`--vault`) | Personal study/research files | Never edited or written to by `run` or `watch`; only human-only `claimwatch apply` touches it after checking file hashes |
+| Git `main` / `master` branch | Main branch history inside workdir repo | Never committed to, merged, pushed, or force-reset by agent runs (`agent/heal-*` branches only) |
+| API credentials (`GEMINI_API_KEY`, `KEENABLE_API_KEY`, `LLM_API_KEY`) & kill token | External quota & control access | Bound strictly to allowed API host headers via `SecretHostBindingGuard`; scrubbed from traces, crash logs, cassettes, and reports |
+| Human apply state (`CLAIMWATCH_HOME/runs`, `backups`, `journals`) | Rollback & drift safety | Kept outside the vault and outside workdir jails; agent modules cannot import or call it |
+| Audit & control ledgers (`traces/*.jsonl`, `.cache/control.jsonl`) | Audit trail after a run | Hash-chained (`prev_hash` -> `event_hash`) with `AUDIT_FSYNC=always` default and file locking |
 
 ## 2. Trust Boundaries
 

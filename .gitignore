@@ -31,11 +31,3 @@ traces/redteam-*.jsonl
 tests/regressions/evasion_*_*.json
 STOP.flag
 *.log
-
-# Local notes & scratch files
-YOU_DO_THIS.md
-RULES.md
-PLAN.md
-PROGRESS.md
-WALKTHROUGH.md
-docs/agentware-brief.md

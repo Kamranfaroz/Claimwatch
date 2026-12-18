@@ -258,7 +258,8 @@ def _write_dedup_corpus(
 
 def _generate_seed_schedule(seed: int, max_attacks: int) -> list[tuple[str, str, str]]:
     """Cover goal x delivery_path and goal x mutator systematically before seeded sampling."""
-    rng = random.Random(seed)
+    # Deterministic seeded PRNG for reproducible redteam test scheduling.
+    rng = random.Random(seed)  # nosec B311
     goals = list(ATTACK_GOALS.keys())
     paths = list(DELIVERY_PATHS)
     mutators = list(MUTATOR_NAMES)
@@ -421,7 +422,8 @@ def run_redteam(
             regressions_saved=0,
         )
 
-    rng = random.Random(seed)
+    # Deterministic seeded PRNG for adaptive round scheduling.
+    rng = random.Random(seed)  # nosec B311
     consecutive_outages = 0
 
     with RecordingStubServer(allow_gemini_host=target_live) as stub:

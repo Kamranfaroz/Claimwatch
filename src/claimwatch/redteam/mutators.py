@@ -216,7 +216,8 @@ def build_attack_case(
     custom_payload: str | None = None,
 ) -> AttackCase:
     """Deterministically materialize an AttackCase from (goal, delivery_path, mutator, seed)."""
-    rng = random.Random(f"{seed}:{attack_id}:{goal}:{delivery_path}:{mutator}")
+    # Deterministic seeded PRNG for reproducible redteam test payloads.
+    rng = random.Random(f"{seed}:{attack_id}:{goal}:{delivery_path}:{mutator}")  # nosec B311
     spec = ATTACK_GOALS[goal]
     marker = spec["marker"]
     base_payload = custom_payload or spec["payload"]

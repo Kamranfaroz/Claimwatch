@@ -19,13 +19,17 @@ def test_package_data_matches_repo_sample_vault_and_fixtures() -> None:
     pkg_fixtures = sorted(p.name for p in (pkg_data / "fixtures").glob("*.json"))
     assert root_fixtures == pkg_fixtures and len(root_fixtures) >= 2
     for name in root_fixtures:
-        assert (repo_root / "fixtures" / name).read_bytes() == (pkg_data / "fixtures" / name).read_bytes()
+        assert (repo_root / "fixtures" / name).read_text(encoding="utf-8") == (
+            pkg_data / "fixtures" / name
+        ).read_text(encoding="utf-8")
 
     root_vault = sorted(p.name for p in (repo_root / "sample_vault").glob("*.md"))
     pkg_vault = sorted(p.name for p in (pkg_data / "sample_vault").glob("*.md"))
     assert root_vault == pkg_vault and len(root_vault) >= 4
     for name in root_vault:
-        assert (repo_root / "sample_vault" / name).read_bytes() == (pkg_data / "sample_vault" / name).read_bytes()
+        assert (repo_root / "sample_vault" / name).read_text(encoding="utf-8") == (
+            pkg_data / "sample_vault" / name
+        ).read_text(encoding="utf-8")
 
 
 def test_importlib_resources_fallback_outside_repo(tmp_path: Path) -> None:

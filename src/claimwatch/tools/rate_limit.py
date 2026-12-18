@@ -159,5 +159,6 @@ def compute_backoff_seconds(
     if retry_after is not None:
         return retry_after
     exp = min(cap, base * (2 ** attempt))
-    jitter = random.uniform(0.0, 0.35 * exp)
+    # Non-cryptographic backoff jitter for rate-limit retries.
+    jitter = random.uniform(0.0, 0.35 * exp)  # nosec B311
     return round(exp + jitter, 3)

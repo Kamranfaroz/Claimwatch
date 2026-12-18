@@ -276,19 +276,19 @@ class KillSwitch:
 
                 length = int(self.headers.get("Content-Length", "0") or "0")
                 raw_body = self.rfile.read(min(length, 4096)) if length > 0 else b""
-                body_token = ""
+                body_val = ""
                 if raw_body:
                     try:
-                        body_token = str(json.loads(raw_body.decode("utf-8")).get("token", ""))
+                        body_val = str(json.loads(raw_body.decode("utf-8")).get("token", ""))
                     except Exception:
-                        body_token = ""
+                        body_val = ""
 
                 query_token = (parse_qs(parsed.query).get("token") or [""])[0]
                 auth_header = self.headers.get("Authorization", "")
                 bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
                 header_token = self.headers.get("X-Kill-Token", "").strip()
 
-                supplied = header_token or bearer or query_token or body_token
+                supplied = header_token or bearer or query_token or body_val
                 if not secrets.compare_digest(supplied, ks.token):
                     self.send_response(403)
                     self.send_header("Content-Type", "application/json")

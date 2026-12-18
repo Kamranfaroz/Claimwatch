@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess  # nosec B404 - runs isolated local Python interpreter with arg list only (shell=False)
+import subprocess  # nosec B404
 import sys
 import tempfile
 import threading
@@ -411,7 +411,8 @@ def run_target_in_sandbox(
 
         timed_out = False
         try:
-            proc = subprocess.run(  # nosec B603 - static sys.executable invocation with shell=False
+            # Static sys.executable invocation with shell=False inside isolated sandbox.
+            proc = subprocess.run(  # nosec B603
                 cmd,
                 cwd=str(sbx),
                 env=env,

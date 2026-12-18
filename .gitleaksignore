@@ -1,0 +1,3 @@
+# Legacy v0.1 commit 241d3544476653285687fcbbee0e34ac45847be9 logged a short-lived
+# 127.0.0.1 loopback kill-server token before v0.2.1 scrubbed kill tokens from traces.
+241d3544476653285687fcbbee0e34ac45847be9:traces/run-20261128-112552-164503.jsonl:generic-api-key:1

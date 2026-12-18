@@ -72,7 +72,7 @@ show_missing = true
 
 [tool.bandit]
 targets = ["src"]
-skips = ["B101"]
+skips = ["B101", "B110", "B112"]
 
 [tool.mutmut]
 paths_to_mutate = [

@@ -112,6 +112,8 @@ def _parse_destination(text: str, pos: int, *, stop_on_close_paren: bool) -> tup
         return None
 
     url_start = pos
+    if stop_on_close_paren and text.find(")", url_start) == -1:
+        return None
     i = pos
     paren_depth = 0
     while i < n:

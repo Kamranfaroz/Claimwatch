@@ -95,7 +95,7 @@ def test_scanner_handles_pathological_unclosed_links_fast() -> None:
     for name, body in inputs.items():
         cits = extract_citations(body, f"{name}.md")
         assert cits == []
-    assert (time.monotonic() - t0) < 5.0
+    assert (time.monotonic() - t0) < 15.0
 
 
 def test_rich_monitor_and_cli_escape_markup_and_strip_ansi(

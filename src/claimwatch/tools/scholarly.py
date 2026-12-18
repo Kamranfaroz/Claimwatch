@@ -12,7 +12,7 @@ import defusedxml.ElementTree as ET
 import httpx
 
 from claimwatch.safety.killswitch import KillSwitchTriggered
-from claimwatch.safety.policy import validate_url
+from claimwatch.safety.policy import PolicyViolation, validate_url
 from claimwatch.tools.keenable import SearchResult
 from claimwatch.tools.rate_limit import DiskWebCache, RateLimiter
 
@@ -71,7 +71,7 @@ class ScholarlyClient:
                     continue
                 try:
                     safe_url = validate_url(url)
-                except Exception:
+                except (PolicyViolation, ValueError):
                     continue
                 titles = item.get("title") or []
                 title = str(titles[0]) if titles else safe_url
@@ -114,7 +114,7 @@ class ScholarlyClient:
                 raw_url = id_el.text.strip().replace("http://arxiv.org/", "https://arxiv.org/")
                 try:
                     safe_url = validate_url(raw_url)
-                except Exception:
+                except (PolicyViolation, ValueError):
                     continue
                 title = " ".join((title_el.text or safe_url).split()) if title_el is not None else safe_url
                 snippet = " ".join((summary_el.text or "").split())[:300] if summary_el is not None else ""

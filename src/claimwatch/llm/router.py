@@ -7,6 +7,8 @@ import time
 from dataclasses import replace
 from typing import Callable
 
+import httpx
+
 from claimwatch.config import Config
 from claimwatch.llm.base import (
     PROMPT_VERSION,
@@ -167,7 +169,7 @@ class ResilientLLMRouter(LLMClient):
             if client is not None and hasattr(client, "close"):
                 try:
                     client.close()  # type: ignore[attr-defined]
-                except Exception:
+                except (httpx.HTTPError, OSError, RuntimeError):
                     pass
 
     @property

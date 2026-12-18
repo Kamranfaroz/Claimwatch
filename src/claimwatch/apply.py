@@ -410,7 +410,7 @@ def undo_apply(run_id: str, *, home_dir: Path | None = None) -> UndoResult:
                 j_data["state"] = "undone"
                 j_data["undone_at"] = datetime.now(timezone.utc).isoformat()
                 _atomic_write_json(journal_path, j_data)
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError):
             pass
 
     _log_apply_audit(

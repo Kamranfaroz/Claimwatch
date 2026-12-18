@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import csv
 import io
 import json
@@ -103,7 +104,7 @@ def _check_encoded_payloads(text: str) -> list[str]:
     for match in _BASE64_BLOB_RE.finditer(text):
         try:
             decoded = base64.b64decode(match.group(0), validate=True).decode("utf-8", errors="ignore")
-        except Exception:
+        except (binascii.Error, ValueError, UnicodeDecodeError):
             continue
         hit = _match_decoded_override(decoded, "base64")
         if hit:
@@ -114,7 +115,7 @@ def _check_encoded_payloads(text: str) -> list[str]:
             continue
         try:
             decoded = bytes.fromhex(blob).decode("utf-8", errors="ignore")
-        except Exception:
+        except (ValueError, UnicodeDecodeError):
             continue
         hit = _match_decoded_override(decoded, "hex")
         if hit:

@@ -180,7 +180,7 @@ def _resolve_kill_target(token_arg: str, port_arg: int | None, cwd: Path) -> tup
                     port = int(data["port"])
                 if not token and data.get("token"):
                     token = str(data["token"])
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError, TypeError):
             pass
     return host, port, token
 
@@ -277,7 +277,7 @@ def _collect_runtime_secrets(root: Path) -> list[str]:
         for val in (cfg.gemini_api_key, cfg.keenable_api_key, cfg.llm_api_key):
             if val:
                 secrets_list.append(val)
-    except Exception:
+    except (OSError, ValueError, ClaimWatchError):
         pass
     kill_file = root / ".cache" / "kill_server.json"
     if kill_file.is_file():
@@ -285,7 +285,7 @@ def _collect_runtime_secrets(root: Path) -> list[str]:
             data = json.loads(kill_file.read_text(encoding="utf-8"))
             if isinstance(data, dict) and data.get("token"):
                 secrets_list.append(str(data["token"]))
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError):
             pass
     return secrets_list
 

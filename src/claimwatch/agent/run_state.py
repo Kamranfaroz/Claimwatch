@@ -79,7 +79,7 @@ def resolve_run_state_path(run_id: str, config: Config) -> Path:
                 candidate = Path(raw_state_path).resolve()
                 if candidate.is_file():
                     return candidate
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError, TypeError):
             pass
 
     raise ClaimWatchError(

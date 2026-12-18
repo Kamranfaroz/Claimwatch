@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar
 from urllib.parse import parse_qs, urlparse
 
+import httpx
+
 from claimwatch.safety.control_log import append_control_event, write_stop_flag_atomic
 
 T = TypeVar("T")
@@ -102,7 +104,7 @@ class KillSwitch:
         for close_fn in closables:
             try:
                 close_fn()
-            except Exception:
+            except (httpx.HTTPError, OSError, RuntimeError):
                 pass
         if should_record:
             if latch and self.flag_path is not None and not self.flag_path.exists():
@@ -119,7 +121,7 @@ class KillSwitch:
                         actor=source,
                         details={"latched": bool(latch and self.flag_path is not None)},
                     )
-                except Exception:
+                except (OSError, ValueError):
                     pass
 
     def is_triggered(self) -> bool:
@@ -169,7 +171,7 @@ class KillSwitch:
             data = json.loads(self.token_file_path.read_text(encoding="utf-8"))
             if isinstance(data, dict) and data.get("pid") == os.getpid():
                 self.token_file_path.unlink(missing_ok=True)
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError):
             pass
 
     def stop(self) -> None:
@@ -178,7 +180,7 @@ class KillSwitch:
             try:
                 self._server.shutdown()
                 self._server.server_close()
-            except Exception:
+            except (OSError, RuntimeError):
                 pass
             self._server = None
         for thread in list(self._threads):

@@ -42,7 +42,7 @@ class OpenAICompatLLMClient(LLMClient):
         if self._owns_http:
             try:
                 self._http.close()
-            except Exception:
+            except (httpx.HTTPError, OSError, RuntimeError):
                 pass
 
     def _call_once(

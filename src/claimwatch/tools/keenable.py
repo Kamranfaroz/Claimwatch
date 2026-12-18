@@ -13,7 +13,7 @@ from typing import Callable
 import httpx
 
 from claimwatch.safety.killswitch import KillSwitchTriggered
-from claimwatch.safety.policy import validate_url
+from claimwatch.safety.policy import PolicyViolation, validate_url
 from claimwatch.safety.tripwires import SecretHostBindingGuard, build_secret_guard
 from claimwatch.tools.rate_limit import (
     DiskWebCache,
@@ -232,7 +232,7 @@ class KeenableClient:
                 raw_url = str(row.get("url", ""))
                 try:
                     safe_url = validate_url(raw_url)
-                except Exception:
+                except (PolicyViolation, ValueError):
                     continue
                 results.append(
                     SearchResult(

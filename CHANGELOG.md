@@ -4,6 +4,9 @@ All notable changes to Claimwatch are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- Replaced all 25 broad `except Exception: pass` / `continue` blocks across `src/` with specific exception tuples (`PolicyViolation`, `httpx.HTTPError`, `GitError`, `json.JSONDecodeError`, `tomllib.TOMLDecodeError`, `binascii.Error`, `UnicodeDecodeError`, `OSError`, `ValueError`, `RuntimeError`) and removed `B110`/`B112` ignores from `[tool.bandit] skips` in `pyproject.toml`.
+
 ## [0.4.3] - 2026-12-18
 
 ### Changed

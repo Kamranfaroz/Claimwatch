@@ -66,7 +66,7 @@ class WaybackClient:
         if self._owns_http:
             try:
                 self._http.close()
-            except Exception:
+            except (httpx.HTTPError, OSError, RuntimeError):
                 pass
 
     def _cache_path(self, safe_url: str) -> Path:

@@ -44,7 +44,7 @@ from claimwatch.safety.errors import ClaimWatchError
 from claimwatch.safety.firewall import FIREWALL_VERSION, inspect_content, inspect_sidecar_bytes
 from claimwatch.safety.grounding import GroundingResult, verify_grounding
 from claimwatch.safety.killswitch import KillSwitch, KillSwitchTriggered
-from claimwatch.safety.policy import PolicyGate, assert_safe_read, validate_url
+from claimwatch.safety.policy import PolicyGate, PolicyViolation, assert_safe_read, validate_url
 from claimwatch.safety.sanitize import (
     sanitize_note_label,
     sanitize_reason_for_report,
@@ -1661,7 +1661,7 @@ def _attempt_heal(
             raise KillSwitchTriggered(ks.reason)
         try:
             cand_url = validate_url(cand.url)
-        except Exception:
+        except (PolicyViolation, ValueError):
             continue
         if cand_url in seen_urls:
             continue

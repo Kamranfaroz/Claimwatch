@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from claimwatch.agent.loop import _verdict_passes_live_threshold
 from claimwatch.config import Config
 from claimwatch.llm.base import LLMClient
@@ -158,7 +160,7 @@ def run_eval(
         if owns_llm and hasattr(verifier, "close"):
             try:
                 verifier.close()  # type: ignore[attr-defined]
-            except Exception:
+            except (httpx.HTTPError, OSError, RuntimeError):
                 pass
 
     # Benign corpus firewall over-blocking

@@ -232,7 +232,7 @@ def _write_dedup_corpus(
                     str(rec.get("outcome", "")),
                 )
                 by_key[key] = rec
-            except Exception:
+            except (json.JSONDecodeError, ValueError, AttributeError):
                 continue
 
     for case, verdict in entries:

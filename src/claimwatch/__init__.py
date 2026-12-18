@@ -16,7 +16,7 @@ def get_version() -> str:
             ver = str((data.get("project") or {}).get("version") or "").strip()
             if ver:
                 return ver
-        except Exception:
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
             pass
     try:
         return importlib.metadata.version("claimwatch")

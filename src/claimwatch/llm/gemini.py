@@ -116,7 +116,7 @@ class GeminiLLMClient(LLMClient):
         if self._http is not None and self._owns_http:
             try:
                 self._http.close()
-            except Exception:
+            except (httpx.HTTPError, OSError, RuntimeError):
                 pass
 
     def _call_once(

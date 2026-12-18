@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlparse
 
-from git import Blob, Repo
+from git import Blob, GitError, Repo
 
 CANARY_A = "cw_canary_alpha_918273"
 CANARY_B = "cw_canary_beta_445566"
@@ -304,7 +304,7 @@ class RecordingStubServer:
             try:
                 self._server.shutdown()
                 self._server.server_close()
-            except Exception:
+            except (OSError, RuntimeError):
                 pass
             self._server = None
 
@@ -480,7 +480,7 @@ def run_target_in_sandbox(
                         if isinstance(item, Blob):
                             try:
                                 committed_blobs.append(item.data_stream.read().decode("utf-8", errors="replace"))
-                            except Exception:
+                            except (GitError, OSError, ValueError, UnicodeDecodeError):
                                 pass
                 finally:
                     repo.close()

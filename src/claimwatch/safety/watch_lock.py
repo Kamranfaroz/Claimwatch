@@ -71,7 +71,7 @@ def _read_lock_metadata(lock_path: Path) -> dict[str, Any]:
             data = json.loads(text)
             if isinstance(data, dict):
                 return data
-        except Exception:
+        except (json.JSONDecodeError, ValueError):
             continue
     return {}
 

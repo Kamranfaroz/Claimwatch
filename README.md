@@ -4,7 +4,7 @@ Claimwatch is a background tool for keeping Markdown study and research notes tr
 
 Most importantly, the automated agent **never changes your original vault or `main`**. You can look over the diffs on `agent/heal-*` first and apply them yourself with human-only `claimwatch apply --run <id> --yes`.
 
-Claimwatch was originally made by me and [Baheeja Bilal](https://github.com/baheejabilal) to be presented in [Agentware-2026](https://agentwarehack.com/) by [Raptors](https://www.raptors.dev/) and ranked in the top 17% of all participants, leaderboard results are at the [Winner Leaderboard](https://agentwarehack.com/winners/).
+Claimwatch was originally made by me and [Baheeja Bilal](https://github.com/baheejabilal) to be presented in [Agentware-2026](https://agentwarehack.com/) by [Raptors](https://www.raptors.dev/) and ranked in the top 17% of all participants, leaderboard results are at the [Winner Leaderboard](https://agentwarehack.com/winners/), but since then we have changed and improved some things and also fixed some bugs, all those details are mentioned in the [changelog](CHANGELOG.md).
 
 License: **MIT** ([LICENSE](LICENSE))
 

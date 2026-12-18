@@ -42,6 +42,7 @@ from claimwatch.ui.monitor import (
     print_run_summary,
     print_trap_summary,
     print_watch_summary,
+    safe_rich_text,
 )
 
 
@@ -404,7 +405,7 @@ def _dispatch(args: argparse.Namespace) -> int:
 
         def _prompt_confirm(diffs: list[CitationDiff]) -> bool:
             for d in diffs:
-                console.print(f"[bold]{d.citation_id}[/bold] {d.rel_path}:{d.line_number}")
+                console.print(f"[bold]{safe_rich_text(d.citation_id)}[/bold] {safe_rich_text(d.rel_path)}:{d.line_number}")
                 print(d.diff_text)
             ans = input(f"Apply {len(diffs)} healed citation(s) to real vault? [y/N]: ").strip().lower()
             return ans in {"y", "yes"}
@@ -418,11 +419,14 @@ def _dispatch(args: argparse.Namespace) -> int:
             confirm_fn=_prompt_confirm if (args.interactive and not args.dry_run and not use_yes) else None,
         )
         if not res_apply.diffs:
-            console.print(f"No HEALED edits available to apply for run {res_apply.run_id}.")
+            console.print(f"No HEALED edits available to apply for run {safe_rich_text(res_apply.run_id)}.")
             return 0
         if not args.interactive or use_yes or not res_apply.applied:
             for d in res_apply.diffs:
-                console.print(f"[bold]{d.citation_id}[/bold] {d.rel_path}:{d.line_number} ({d.old_url} -> {d.new_url})")
+                console.print(
+                    f"[bold]{safe_rich_text(d.citation_id)}[/bold] {safe_rich_text(d.rel_path)}:{d.line_number} "
+                    f"({safe_rich_text(d.old_url)} -> {safe_rich_text(d.new_url)})"
+                )
                 print(d.diff_text)
         if res_apply.applied:
             console.print(
@@ -497,23 +501,23 @@ def main(argv: list[str] | None = None) -> int:
     def _print_cw(code: str, exc: BaseException) -> int:
         spec = get_error_spec(code)
         clean_msg = scrub_secrets_and_queries(str(exc), extra_secrets=known_secrets)
-        console.print(f"[red][{code}][/red] {clean_msg}")
-        console.print(f"Hint: {spec.hint}")
+        console.print(f"[red]\\[{safe_rich_text(code)}][/red] {safe_rich_text(clean_msg)}")
+        console.print(f"Hint: {safe_rich_text(spec.hint)}")
         if getattr(args, "debug", False):
             tb = scrub_secrets_and_queries(traceback.format_exc(), extra_secrets=known_secrets)
-            console.print(tb)
+            console.print(tb, markup=False)
         return 2
 
     try:
         return _dispatch(args)
     except ClaimWatchError as exc:
         clean_msg = scrub_secrets_and_queries(exc.message, extra_secrets=known_secrets)
-        console.print(f"[red][{exc.code}][/red] {clean_msg}")
+        console.print(f"[red]\\[{safe_rich_text(exc.code)}][/red] {safe_rich_text(clean_msg)}")
         if exc.hint:
-            console.print(f"Hint: {exc.hint}")
+            console.print(f"Hint: {safe_rich_text(exc.hint)}")
         if getattr(args, "debug", False):
             tb = scrub_secrets_and_queries(traceback.format_exc(), extra_secrets=known_secrets)
-            console.print(tb)
+            console.print(tb, markup=False)
         return 2
     except SecretExfilError as exc:
         return _print_cw("CW-2004", exc)
@@ -537,10 +541,10 @@ def main(argv: list[str] | None = None) -> int:
             extra_secrets=known_secrets,
         )
         clean_msg = scrub_secrets_and_queries(str(exc), extra_secrets=known_secrets)
-        console.print(f"[red][CW-9000][/red] {clean_msg}")
-        console.print(f"Hint: {get_error_spec('CW-9000').hint} (crash log: {crash_path})")
+        console.print(f"[red]\\[CW-9000][/red] {safe_rich_text(clean_msg)}")
+        console.print(f"Hint: {safe_rich_text(get_error_spec('CW-9000').hint)} (crash log: {safe_rich_text(crash_path)})")
         if getattr(args, "debug", False):
-            console.print(scrub_secrets_and_queries(tb_raw, extra_secrets=known_secrets))
+            console.print(scrub_secrets_and_queries(tb_raw, extra_secrets=known_secrets), markup=False)
         return 2
 
 

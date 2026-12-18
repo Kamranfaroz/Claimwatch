@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,6 +10,22 @@ from pathlib import Path
 from git import Repo
 
 from claimwatch.safety.policy import PolicyViolation, assert_within_jail
+
+
+def _ignore_vault_copy_entries(dirpath: str, names: list[str]) -> set[str]:
+    """Never copy untrusted .git metadata/hooks/filters or follow symlinks from the user's vault."""
+    ignored: set[str] = set()
+    for name in names:
+        if name in {".git", ".gitattributes", ".gitmodules"}:
+            ignored.add(name)
+            continue
+        full = os.path.join(dirpath, name)
+        try:
+            if os.path.islink(full):
+                ignored.add(name)
+        except OSError:
+            ignored.add(name)
+    return ignored
 
 
 @dataclass
@@ -30,12 +47,14 @@ class VaultWorkspace:
         assert_within_jail(vault_dir, [workdir_root])
 
         run_root.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(source_vault, vault_dir, dirs_exist_ok=True)
+        shutil.copytree(source_vault, vault_dir, dirs_exist_ok=True, ignore=_ignore_vault_copy_entries)
 
         repo = Repo.init(vault_dir)
         with repo.config_writer() as cw:
             cw.set_value("user", "name", "ClaimWatch")
             cw.set_value("user", "email", "claimwatch@local")
+            cw.set_value("commit", "gpgsign", "false")
+            cw.set_value("core", "hooksPath", os.devnull)
 
         if repo.head.is_valid():
             repo.active_branch.rename("main", force=True)

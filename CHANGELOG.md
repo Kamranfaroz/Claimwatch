@@ -7,6 +7,12 @@ All notable changes to Claimwatch are documented in this file.
 ### Changed
 - Replaced all 25 broad `except Exception: pass` / `continue` blocks across `src/` with specific exception tuples (`PolicyViolation`, `httpx.HTTPError`, `GitError`, `json.JSONDecodeError`, `tomllib.TOMLDecodeError`, `binascii.Error`, `UnicodeDecodeError`, `OSError`, `ValueError`, `RuntimeError`) and removed `B110`/`B112` ignores from `[tool.bandit] skips` in `pyproject.toml`.
 
+### Fixed
+- Vault git isolation (`src/claimwatch/tools/vault_git.py`, `src/claimwatch/agent/extract.py`): skipped copying `.git`, `.gitattributes`, `.gitmodules`, and symlinks from source vaults into `workdir/`, configured `commit.gpgsign=false` + `core.hooksPath=os.devnull`, and skipped symlinks in `scan_vault_inputs()`.
+- Linear-time Markdown scanning (`src/claimwatch/agent/extract.py`): replaced quadratic unclosed `[` / `[a](` scans with an $O(n)$ bracket-pair pre-pass, sorted-interval `bisect` overlap lookup, CommonMark 32-level paren depth bound, and early `>` EOF check (`test_scanner_handles_pathological_unclosed_links_fast`).
+- Terminal output hardening (`src/claimwatch/safety/sanitize.py`, `src/claimwatch/ui/monitor.py`, `src/claimwatch/cli.py`): stripped ANSI CSI/OSC escape sequences and C0/C1 controls and escaped Rich markup across `LiveMonitor`, run summaries, and CLI error printing (`CW-XXXX`/`CW-9000`).
+- Non-finite cost cap guard (`src/claimwatch/config.py`, `src/claimwatch/llm/pricing.py`): required `math.isfinite(parsed)` in `_float_env()`, `_opt_float_env()`, and `BudgetTracker` so `inf`/`nan` fall back cleanly to finite defaults (`tests/test_blackbox_regressions.py`).
+
 ## [0.4.3] - 2026-12-18
 
 ### Changed

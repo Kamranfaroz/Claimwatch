@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 from dataclasses import dataclass
 from typing import TypedDict
@@ -147,7 +148,10 @@ class BudgetTracker:
 
     def __init__(self, *, max_llm_calls: int, max_cost_usd: float | None = 0.10) -> None:
         self.max_llm_calls = max_llm_calls
-        self.max_cost_usd = max_cost_usd
+        if max_cost_usd is not None and (not math.isfinite(max_cost_usd) or max_cost_usd < 0.0):
+            self.max_cost_usd: float | None = 0.10
+        else:
+            self.max_cost_usd = max_cost_usd
         self._lock = threading.Lock()
         self.llm_attempts: int = 0
         self.total_usage: TokenUsage = TokenUsage()

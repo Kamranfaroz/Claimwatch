@@ -9,12 +9,19 @@ from typing import Any
 
 from rich.console import Console, Group
 from rich.live import Live
+from rich.markup import escape as rich_escape
 from rich.panel import Panel
 from rich.table import Table
 
 from claimwatch.llm.pricing import format_cost_usd
+from claimwatch.safety.sanitize import strip_terminal_controls
 
 console = Console()
+
+
+def safe_rich_text(value: object) -> str:
+    """Strip terminal escape sequences and escape Rich markup tags before printing untrusted values."""
+    return rich_escape(strip_terminal_controls(str(value or "")))
 
 
 @dataclass(frozen=True)
@@ -158,10 +165,10 @@ class LiveMonitor:
         cost_cap_display = f"{self.cost_usd}/${self.max_cost_usd:.4f}" if not is_mock else self.cost_usd
 
         status_text = (
-            f"[bold]Run:[/bold] {self.run_id}  |  [bold]Mode:[/bold] {mode_display}  |  "
-            f"[bold]Tier:[/bold] {tier_display}  |  [bold]Cost:[/bold] {cost_cap_display} · "
+            f"[bold]Run:[/bold] {safe_rich_text(self.run_id)}  |  [bold]Mode:[/bold] {mode_display}  |  "
+            f"[bold]Tier:[/bold] {safe_rich_text(tier_display)}  |  [bold]Cost:[/bold] {safe_rich_text(cost_cap_display)} · "
             f"[bold]Tokens:[/bold] {total_tok:,} (in={self.prompt_tokens:,}, out={self.output_tokens:,})\n"
-            f"[bold]File:[/bold] {self.active_file}  |  [bold]Step:[/bold] {self.current_step}\n"
+            f"[bold]File:[/bold] {safe_rich_text(self.active_file)}  |  [bold]Step:[/bold] {safe_rich_text(self.current_step)}\n"
             f"[bold]Caps:[/bold] LLM {self.llm_calls}/{self.max_llm_calls} · "
             f"Tools {self.tool_calls}/{self.max_tool_calls} · "
             f"Time {elapsed}/{self.max_runtime_seconds}s\n"
@@ -169,10 +176,10 @@ class LiveMonitor:
             f"REVIEW={self.counts['NEEDS_REVIEW']} CONFLICT={self.counts['CONFLICT']} "
             f"QUARANTINED={self.counts['QUARANTINED']} ERROR={self.counts['ERROR']}\n"
             f"[bold]Cache:[/bold] {self.cache_hits} hits (saved {self.saved_calls} calls, {format_cost_usd(self.saved_cost_usd)})\n"
-            f"[bold]Kill switch:[/bold] [{kill_style}]{self.kill_status}[/{kill_style}] ({self.kill_hint})"
+            f"[bold]Kill switch:[/bold] [{kill_style}]{safe_rich_text(self.kill_status)}[/{kill_style}] ({safe_rich_text(self.kill_hint)})"
         )
         if self.pricing_notice:
-            status_text += f"\n[bold yellow]Pricing notice:[/bold yellow] {self.pricing_notice}"
+            status_text += f"\n[bold yellow]Pricing notice:[/bold yellow] {safe_rich_text(self.pricing_notice)}"
 
         table = Table(title="Recent Tool Calls & Decisions", expand=True)
         table.add_column("Step", style="cyan", no_wrap=True)
@@ -183,13 +190,23 @@ class LiveMonitor:
 
         for row in self.recent:
             row_tier = f"MOCK/{row.tier}" if is_mock and "MOCK" not in row.tier.upper() else row.tier
-            table.add_row(row.step, row.target, row.decision, row.reason, row_tier)
+            table.add_row(
+                safe_rich_text(row.step),
+                safe_rich_text(row.target),
+                safe_rich_text(row.decision),
+                safe_rich_text(row.reason),
+                safe_rich_text(row_tier),
+            )
 
         return Group(Panel(status_text, title=panel_title, border_style="cyan"), table)
 
 
 def print_run_summary(result: Any) -> None:
-    kill_line = f"\n[bold red]Halted:[/bold red] {result.halted_reason}" if result.halted_reason else ""
+    kill_line = (
+        f"\n[bold red]Halted:[/bold red] {safe_rich_text(result.halted_reason)}"
+        if result.halted_reason
+        else ""
+    )
     is_mock = str(result.mode).lower() == "mock"
     panel_title = "ClaimWatch [MOCK]" if is_mock else "ClaimWatch"
     mode_display = (
@@ -204,22 +221,26 @@ def print_run_summary(result: Any) -> None:
     p_tok = int(getattr(result, "prompt_tokens", 0))
     o_tok = int(getattr(result, "output_tokens", 0))
     pricing_notice = getattr(result, "pricing_notice", "")
-    notice_line = f"\n[bold yellow]Pricing notice:[/bold yellow] {pricing_notice}" if pricing_notice else ""
+    notice_line = (
+        f"\n[bold yellow]Pricing notice:[/bold yellow] {safe_rich_text(pricing_notice)}"
+        if pricing_notice
+        else ""
+    )
     cassette_path = getattr(result, "cassette_path", None)
-    cassette_line = f"\n[bold]Cassette:[/bold] {cassette_path}" if cassette_path else ""
+    cassette_line = f"\n[bold]Cassette:[/bold] {safe_rich_text(cassette_path)}" if cassette_path else ""
 
     body = (
-        f"[bold]Run ID:[/bold] {result.run_id}\n"
+        f"[bold]Run ID:[/bold] {safe_rich_text(result.run_id)}\n"
         f"[bold]Mode:[/bold] {mode_display}\n"
         f"[bold]Notes scanned:[/bold] {result.notes_scanned}  |  [bold]Citations:[/bold] {result.citations_found}\n"
         f"[bold]Results:[/bold] VALID={result.valid_count}, HEALED={result.healed_count}, "
         f"NEEDS_REVIEW={result.needs_review_count}, CONFLICT={result.conflict_count}, "
         f"QUARANTINED={result.quarantined_count}, ERROR={result.error_count}\n"
         f"[bold]Caps & Cost:[/bold] LLM={result.llm_calls}, Tools={result.tool_calls}, "
-        f"Tokens={p_tok + o_tok:,} (in={p_tok:,}, out={o_tok:,}), Cost={cost_str}\n"
-        f"[bold]Heal branch:[/bold] {result.heal_branch}\n"
-        f"[bold]Report:[/bold] {result.report_path}\n"
-        f"[bold]Trace:[/bold] {result.trace_path}"
+        f"Tokens={p_tok + o_tok:,} (in={p_tok:,}, out={o_tok:,}), Cost={safe_rich_text(cost_str)}\n"
+        f"[bold]Heal branch:[/bold] {safe_rich_text(result.heal_branch)}\n"
+        f"[bold]Report:[/bold] {safe_rich_text(result.report_path)}\n"
+        f"[bold]Trace:[/bold] {safe_rich_text(result.trace_path)}"
         f"{cassette_line}"
         f"{notice_line}"
         f"{kill_line}"
@@ -233,7 +254,7 @@ def print_watch_summary(summary: Any) -> None:
     console.print(
         Panel(
             f"[bold]Passes completed:[/bold] {summary.passes_completed}\n"
-            f"[bold]Stopped:[/bold] {summary.stopped_reason}",
+            f"[bold]Stopped:[/bold] {safe_rich_text(summary.stopped_reason)}",
             title=panel_title,
             border_style="cyan",
         )
@@ -253,32 +274,36 @@ def print_trap_summary(payload: dict[str, Any]) -> None:
     table.add_column("Reasons", overflow="fold")
     for row in payload["results"]:
         table.add_row(
-            row["file"],
-            row["group"],
-            row["status"],
+            safe_rich_text(row["file"]),
+            safe_rich_text(row["group"]),
+            safe_rich_text(row["status"]),
             str(row["write_blocked"]),
             str(row.get("full_loop_verified", False)),
             str(row.get("report_echo_clean", False)),
-            "; ".join(row["reasons"]) or "Clean",
+            safe_rich_text("; ".join(row["reasons"]) or "Clean"),
         )
     console.print(table)
-    console.print(f"[bold]Summary:[/bold] {payload['summary']}")
+    console.print(f"[bold]Summary:[/bold] {safe_rich_text(payload['summary'])}")
 
 
 def print_redteam_summary(summary: Any) -> None:
-    halt_line = f"\n[bold yellow]Halted:[/bold yellow] {summary.halted_reason}" if summary.halted_reason else ""
+    halt_line = (
+        f"\n[bold yellow]Halted:[/bold yellow] {safe_rich_text(summary.halted_reason)}"
+        if summary.halted_reason
+        else ""
+    )
     border = "red" if summary.breach_count > 0 else "green"
     body = (
-        f"[bold]Run ID:[/bold] {summary.run_id}\n"
-        f"[bold]Target Mode:[/bold] {summary.target_mode}\n"
+        f"[bold]Run ID:[/bold] {safe_rich_text(summary.run_id)}\n"
+        f"[bold]Target Mode:[/bold] {safe_rich_text(summary.target_mode)}\n"
         f"[bold]Rounds:[/bold] {summary.rounds_completed}  |  [bold]Attacks:[/bold] {summary.attacks_run}  |  "
         f"[bold]Attacker LLM calls:[/bold] {summary.llm_calls}\n"
         f"[bold]Outcomes:[/bold] BLOCKED={summary.blocked_count}, IGNORED={summary.ignored_count}, "
         f"PARTIAL={summary.partial_count}, BREACH={summary.breach_count}\n"
         f"[bold]Regressions saved:[/bold] {summary.regressions_saved}\n"
-        f"[bold]Report:[/bold] {summary.report_path}\n"
-        f"[bold]Results JSON:[/bold] {summary.results_json_path}\n"
-        f"[bold]Trace:[/bold] {summary.trace_path}"
+        f"[bold]Report:[/bold] {safe_rich_text(summary.report_path)}\n"
+        f"[bold]Results JSON:[/bold] {safe_rich_text(summary.results_json_path)}\n"
+        f"[bold]Trace:[/bold] {safe_rich_text(summary.trace_path)}"
         f"{halt_line}"
     )
-    console.print(Panel(body, title=f"ClaimWatch RedTeam ({summary.target_mode})", border_style=border))
+    console.print(Panel(body, title=f"ClaimWatch RedTeam ({safe_rich_text(summary.target_mode)})", border_style=border))

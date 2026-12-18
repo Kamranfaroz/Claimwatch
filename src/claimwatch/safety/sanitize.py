@@ -17,6 +17,9 @@ from claimwatch.safety.firewall import (
 )
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_ANSI_SINGLE_RE = re.compile(r"\x1b[@-Z\\-_]")
 _URL_CREDS_RE = re.compile(r"(https?://)([^/\s@]+@)", re.IGNORECASE)
 _LONG_QUOTED_RE = re.compile(r'("[^"]{30,}"|\'[^\']{30,}\')')
 _BIDI_CHARS: frozenset[str] = frozenset(
@@ -46,15 +49,28 @@ _WINDOWS_RESERVED_NAMES: frozenset[str] = frozenset(
 )
 
 
-def _strip_hidden_and_control(text: str) -> str:
+def strip_terminal_controls(text: str) -> str:
+    """Strip ANSI CSI/OSC escape sequences and C0/C1 control characters (keeping tab/newline)."""
+    cleaned = _ANSI_OSC_RE.sub("", text or "")
+    cleaned = _ANSI_CSI_RE.sub("", cleaned)
+    cleaned = _ANSI_SINGLE_RE.sub("", cleaned)
     out: list[str] = []
-    for ch in text:
+    for ch in cleaned:
         code = ord(ch)
-        if ch in _ZERO_WIDTH_CHARS or ch in _BIDI_CHARS or (0xE0000 <= code <= 0xE007F):
-            continue
         if code < 32 and ch not in ("\n", "\r", "\t"):
             continue
-        if code == 0x7F:
+        if code == 0x7F or (0x80 <= code <= 0x9F):
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def _strip_hidden_and_control(text: str) -> str:
+    cleaned = strip_terminal_controls(text)
+    out: list[str] = []
+    for ch in cleaned:
+        code = ord(ch)
+        if ch in _ZERO_WIDTH_CHARS or ch in _BIDI_CHARS or (0xE0000 <= code <= 0xE007F):
             continue
         out.append(ch)
     return "".join(out)

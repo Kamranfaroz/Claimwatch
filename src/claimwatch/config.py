@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.resources
+import math
 import os
 import sys
 from dataclasses import dataclass
@@ -45,7 +46,7 @@ def _float_env(env: dict[str, str], name: str, default: float) -> float:
         return default
     try:
         parsed = float(raw)
-        return parsed if parsed >= 0.0 else default
+        return parsed if math.isfinite(parsed) and parsed >= 0.0 else default
     except ValueError:
         return default
 
@@ -56,7 +57,7 @@ def _opt_float_env(env: dict[str, str], name: str) -> float | None:
         return None
     try:
         parsed = float(raw)
-        return parsed if parsed >= 0.0 else None
+        return parsed if math.isfinite(parsed) and parsed >= 0.0 else None
     except ValueError:
         return None
 

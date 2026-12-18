@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import bisect
 import re
+import sys
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +12,7 @@ from pathlib import Path
 from claimwatch.safety.firewall import _matches_conflict, _matches_override
 from claimwatch.safety.markdown_blocks import blank_spans, parse_markdown_blocks
 
-_URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]{1,}:")
+_URI_SCHEME_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]{1,}:")
 _INLINE_URL_RE = re.compile(r"(?:https?|ftp|file|javascript)://|javascript:", re.IGNORECASE)
 SIDECAR_EXTENSIONS: frozenset[str] = frozenset({".txt", ".eml", ".html", ".json", ".csv"})
 _REF_USE_RE = re.compile(r"(?<!!)\[([^\[\]\n]+)\]\[([^\[\]\n]*)\]")
@@ -91,6 +93,8 @@ def _parse_destination(text: str, pos: int, *, stop_on_close_paren: bool) -> tup
         return None
     if text[pos] == "<":
         url_start = pos + 1
+        if text.find(">", url_start) == -1:
+            return None
         i = url_start
         while i < n:
             ch = text[i]
@@ -122,6 +126,8 @@ def _parse_destination(text: str, pos: int, *, stop_on_close_paren: bool) -> tup
                 continue
             break
         if ch == "(":
+            if paren_depth >= 32:
+                return None
             paren_depth += 1
             i += 1
             continue
@@ -175,10 +181,47 @@ def _parse_title(text: str, pos: int) -> int | None:
 
 
 def _overlaps(start: int, end: int, ranges: list[tuple[int, int]]) -> bool:
-    for r_start, r_end in ranges:
-        if start < r_end and end > r_start:
-            return True
+    if not ranges:
+        return False
+    idx = bisect.bisect_right(ranges, (start, sys.maxsize))
+    if idx > 0 and ranges[idx - 1][1] > start:
+        return True
+    if idx < len(ranges) and ranges[idx][0] < end:
+        return True
     return False
+
+
+def _add_blocked(ranges: list[tuple[int, int]], start: int, end: int) -> None:
+    bisect.insort(ranges, (start, end))
+
+
+def _precompute_bracket_pairs(text: str) -> dict[int, int]:
+    """Match balanced [...] pairs per paragraph in a single O(n) pass."""
+    pairs: dict[int, int] = {}
+    stack: list[int] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "\n":
+            k = i + 1
+            if k < n and text[k] == "\r":
+                k += 1
+            while k < n and text[k] in (" ", "\t"):
+                k += 1
+            if k < n and text[k] == "\n":
+                stack.clear()
+            i += 1
+            continue
+        if ch == "[":
+            stack.append(i)
+        elif ch == "]" and stack:
+            pairs[stack.pop()] = i
+        i += 1
+    return pairs
 
 
 def _scan_ref_defs(cleaned: str) -> list[_ScannedSpan]:
@@ -285,6 +328,7 @@ def _scan_ref_defs(cleaned: str) -> list[_ScannedSpan]:
 def _scan_inline_links(cleaned: str, blocked: list[tuple[int, int]]) -> list[_ScannedSpan]:
     """Scan CommonMark inline links [text](dest [title]) with balanced parens and <> destinations."""
     spans: list[_ScannedSpan] = []
+    bracket_pairs = _precompute_bracket_pairs(cleaned)
     n = len(cleaned)
     i = 0
     while i < n:
@@ -299,37 +343,19 @@ def _scan_inline_links(cleaned: str, blocked: list[tuple[int, int]]) -> list[_Sc
             i += 1
             continue
 
-        # Find matching ']' handling nested brackets and avoiding blank lines
-        label_start = i + 1
-        j = label_start
-        bracket_depth = 1
-        while j < n and bracket_depth > 0:
-            ch = cleaned[j]
-            if ch == "\\" and j + 1 < n:
-                j += 2
-                continue
-            if ch == "\n":
-                k = j + 1
-                if k < n and cleaned[k] == "\r":
-                    k += 1
-                while k < n and cleaned[k] in (" ", "\t"):
-                    k += 1
-                if k < n and cleaned[k] == "\n":
-                    break
-            if ch == "[":
-                bracket_depth += 1
-            elif ch == "]":
-                bracket_depth -= 1
-                if bracket_depth == 0:
-                    break
-            j += 1
-
-        if bracket_depth != 0 or j + 1 >= n or cleaned[j + 1] != "(":
+        j = bracket_pairs.get(i)
+        if j is None or j + 1 >= n or cleaned[j + 1] != "(":
             i += 1
             continue
 
-        anchor = cleaned[label_start:j].strip()
+        anchor = cleaned[i + 1 : j].strip()
         dest_start = _skip_opt_single_eol_and_hws(cleaned, j + 2)
+        if dest_start >= n:
+            i += 1
+            continue
+        if cleaned[dest_start] != "<" and _URI_SCHEME_RE.match(cleaned, dest_start) is None:
+            i += 1
+            continue
         parsed_dest = _parse_destination(cleaned, dest_start, stop_on_close_paren=True)
         if parsed_dest is None:
             i += 1
@@ -365,7 +391,7 @@ def _scan_inline_links(cleaned: str, blocked: list[tuple[int, int]]) -> list[_Sc
                 label=anchor,
             )
         )
-        blocked.append((i, outer_end))
+        _add_blocked(blocked, i, outer_end)
         i = outer_end
     return spans
 
@@ -383,8 +409,7 @@ def _scan_autolinks(cleaned: str, blocked: list[tuple[int, int]]) -> list[_Scann
             continue
         close = cleaned.find(">", i + 1)
         if close == -1:
-            i += 1
-            continue
+            break
         inner = cleaned[i + 1 : close]
         if any(c in inner for c in (" ", "\t", "\n", "\r", "<")) or not _INLINE_URL_RE.match(inner):
             i += 1
@@ -402,7 +427,7 @@ def _scan_autolinks(cleaned: str, blocked: list[tuple[int, int]]) -> list[_Scann
                 outer_end=outer_end,
             )
         )
-        blocked.append((i, outer_end))
+        _add_blocked(blocked, i, outer_end)
         i = outer_end
     return spans
 
@@ -449,14 +474,14 @@ def _scan_bare_urls(cleaned: str, blocked: list[tuple[int, int]]) -> list[_Scann
                     outer_end=i,
                 )
             )
-            blocked.append((start, i))
+            _add_blocked(blocked, start, i)
     return spans
 
 
 def _scan_all_links(cleaned: str) -> tuple[list[_ScannedSpan], list[_ScannedSpan], list[_ScannedSpan], list[_ScannedSpan]]:
     """Scan cleaned Markdown text returning (ref_defs, inline_links, autolinks, bare_urls)."""
     ref_defs = _scan_ref_defs(cleaned)
-    blocked: list[tuple[int, int]] = [(sp.outer_start, sp.outer_end) for sp in ref_defs]
+    blocked: list[tuple[int, int]] = sorted((sp.outer_start, sp.outer_end) for sp in ref_defs)
     inline_links = _scan_inline_links(cleaned, blocked)
     autolinks = _scan_autolinks(cleaned, blocked)
     bare_urls = _scan_bare_urls(cleaned, blocked)
@@ -906,15 +931,26 @@ def is_ignored_watch_path(rel_path: Path) -> bool:
     return False
 
 
+def _has_symlink_component(root: Path, rel: Path) -> bool:
+    cur = root
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
 def scan_vault_inputs(vault_dir: Path, *, include_sidecars: bool = False) -> tuple[list[Path], list[Path]]:
-    """Return sorted (markdown_notes, sidecar_files), skipping dot-folders, editor temp files, & archive/quarantine."""
+    """Return sorted (markdown_notes, sidecar_files), skipping symlinks, dot-folders, editor temp files, & archive/quarantine."""
     excluded_dirs = {"archive", "quarantine", "node_modules"}
     notes: list[Path] = []
     sidecars: list[Path] = []
     for path in vault_dir.rglob("*"):
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             continue
         rel = path.relative_to(vault_dir)
+        if _has_symlink_component(vault_dir, rel):
+            continue
         rel_dir_parts = rel.parts[:-1]
         if any(part.startswith(".") or part in excluded_dirs for part in rel_dir_parts):
             continue

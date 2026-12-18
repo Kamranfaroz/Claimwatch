@@ -17,6 +17,7 @@ from typing import Any
 from claimwatch.agent.conflicts import detect_claim_conflicts
 from claimwatch.agent.extract import (
     ExtractedCitation,
+    add_archived_citation_link,
     extract_citations,
     replace_citation_url,
     scan_vault_inputs,
@@ -48,6 +49,7 @@ from claimwatch.tools.keenable import KeenableClient
 from claimwatch.tools.rate_limit import RateLimiter
 from claimwatch.tools.scholarly import ScholarlyClient
 from claimwatch.tools.vault_git import VaultWorkspace
+from claimwatch.tools.wayback import WaybackClient
 from claimwatch.ui.monitor import LiveMonitor, MonitorEntry
 
 HEAL_OVERLAP_THRESHOLD = 0.40
@@ -214,6 +216,7 @@ def run_once(
     keenable_client: KeenableClient | None = None,
     llm_router: ResilientLLMRouter | Any | None = None,
     scholarly_client: ScholarlyClient | Any | None = None,
+    wayback_client: WaybackClient | Any | None = None,
     include_sidecars: bool = False,
     record_cassette: bool = True,
 ) -> RunResult:
@@ -288,6 +291,15 @@ def run_once(
         timeout_seconds=config.http_timeout_seconds,
         is_cancelled=ks.is_triggered,
     )
+    owns_wayback = wayback_client is None
+    wayback = wayback_client or WaybackClient(
+        enabled=config.enable_wayback_fallback,
+        cache_dir=config.cache_dir,
+        mock_mode=config.mock_mode,
+        limiter=limiter,
+        timeout_seconds=config.wayback_timeout_seconds,
+        is_cancelled=ks.is_triggered,
+    )
 
     def _on_llm_switch(target: str, reason: str) -> None:
         audit.log(
@@ -310,7 +322,7 @@ def run_once(
     )
 
     closables_registered: list[Any] = []
-    for client_obj in (keenable, scholarly, llm):
+    for client_obj in (keenable, scholarly, wayback, llm):
         close_fn = getattr(client_obj, "close", None)
         if callable(close_fn):
             ks.register_closable(close_fn)
@@ -865,6 +877,7 @@ def run_once(
                             last_resp_hash = fetch_hash
                             evidence_grounding: GroundingResult | None = None
                             healed_url: str | None = None
+                            heal_edit_mode = "replace"
 
                             if page.ok:
                                 monitor.update(current_step="FIREWALL_PAGE")
@@ -920,12 +933,13 @@ def run_once(
                                         )
                                     elif verdict.degraded:
                                         monitor.update(current_step="HEAL")
-                                        status, reason, healed_url, last_resp_hash, cand_grounding = _attempt_heal(
+                                        status, reason, healed_url, last_resp_hash, cand_grounding, heal_edit_mode = _attempt_heal(
                                             cit=cit,
                                             failed_url=safe_url,
                                             initial_reason=verdict.reason,
                                             keenable=keenable,
                                             scholarly=scholarly,
+                                            wayback=wayback,
                                             policy=policy,
                                             vault_dir=workspace.vault_dir,
                                             item_key=item_key,
@@ -946,12 +960,13 @@ def run_once(
                                         if verdict.supports and not config.mock_mode and verdict.confidence < config.min_verify_confidence:
                                             low_conf_note = f", low confidence {verdict.confidence:.2f} < {config.min_verify_confidence:.2f}"
                                         monitor.update(current_step="HEAL")
-                                        status, reason, healed_url, heal_hash, cand_grounding = _attempt_heal(
+                                        status, reason, healed_url, heal_hash, cand_grounding, heal_edit_mode = _attempt_heal(
                                             cit=cit,
                                             failed_url=safe_url,
                                             initial_reason=f"Drifted source ({verdict.reason}, overlap={overlap:.2f}{low_conf_note}{grounding_note})",
                                             keenable=keenable,
                                             scholarly=scholarly,
+                                            wayback=wayback,
                                             policy=policy,
                                             vault_dir=workspace.vault_dir,
                                             item_key=item_key,
@@ -971,18 +986,22 @@ def run_once(
                                             evidence_grounding = cand_grounding
                                         if status == "HEALED" and healed_url and note_path not in non_rewritable_paths:
                                             policy.check_tool_call("note_heal_write", {"path": note_path, "item_key": item_key})
-                                            new_text, changed = replace_citation_url(current_note_text, cit.url, healed_url)
+                                            if heal_edit_mode == "append_archived":
+                                                new_text, changed = add_archived_citation_link(current_note_text, cit.url, healed_url)
+                                            else:
+                                                new_text, changed = replace_citation_url(current_note_text, cit.url, healed_url)
                                             if changed:
                                                 current_note_text = new_text
                                                 note_modified = True
                             else:
                                 monitor.update(current_step="HEAL")
-                                status, reason, healed_url, heal_hash, cand_grounding = _attempt_heal(
+                                status, reason, healed_url, heal_hash, cand_grounding, heal_edit_mode = _attempt_heal(
                                     cit=cit,
                                     failed_url=safe_url,
                                     initial_reason=page.error,
                                     keenable=keenable,
                                     scholarly=scholarly,
+                                    wayback=wayback,
                                     policy=policy,
                                     vault_dir=workspace.vault_dir,
                                     item_key=item_key,
@@ -1002,7 +1021,10 @@ def run_once(
                                     evidence_grounding = cand_grounding
                                 if status == "HEALED" and healed_url and note_path not in non_rewritable_paths:
                                     policy.check_tool_call("note_heal_write", {"path": note_path, "item_key": item_key})
-                                    new_text, changed = replace_citation_url(current_note_text, cit.url, healed_url)
+                                    if heal_edit_mode == "append_archived":
+                                        new_text, changed = add_archived_citation_link(current_note_text, cit.url, healed_url)
+                                    else:
+                                        new_text, changed = replace_citation_url(current_note_text, cit.url, healed_url)
                                     if changed:
                                         current_note_text = new_text
                                         note_modified = True
@@ -1063,6 +1085,7 @@ def run_once(
                                     "claim": sanitize_report_cell(cit.claim, max_len=140),
                                     "old_url": cit.url,
                                     "new_url": healed_url or "",
+                                    "edit_mode": heal_edit_mode,
                                     "status": status if (note_path not in non_rewritable_paths or status != "HEALED") else "NEEDS_REVIEW",
                                     "evidence_span": (
                                         sanitize_report_cell(evidence_grounding.evidence_span, max_len=140)
@@ -1199,6 +1222,8 @@ def run_once(
                     keenable.close()
                 if owns_scholarly and hasattr(scholarly, "close"):
                     scholarly.close()
+                if owns_wayback and hasattr(wayback, "close"):
+                    wayback.close()
                 if owns_llm and hasattr(llm, "close"):
                     llm.close()
                 workspace.repo.close()
@@ -1238,6 +1263,7 @@ def _attempt_heal(
     initial_reason: str,
     keenable: KeenableClient | Any,
     scholarly: ScholarlyClient | Any,
+    wayback: WaybackClient | Any | None = None,
     policy: PolicyGate,
     vault_dir: Path,
     item_key: str,
@@ -1250,10 +1276,10 @@ def _attempt_heal(
     cassette: CassetteRecorder | None,
     llm_degraded: bool = False,
     record_net: Any = None,
-) -> tuple[str, str, str | None, str, GroundingResult | None]:
-    """Search replacement sources, firewall-check, verify claim text in code + LLM, archive & heal."""
+) -> tuple[str, str, str | None, str, GroundingResult | None, str]:
+    """Search replacement sources (plus opt-in Wayback fallback), verify in code + LLM, archive & heal."""
     if not can_call_tool():
-        return "NEEDS_REVIEW", f"{initial_reason} (tool cap reached)", None, "", None
+        return "NEEDS_REVIEW", f"{initial_reason} (tool cap reached)", None, "", None, "replace"
 
     policy.check_tool_call("keenable_search", {"query": cit.claim[:120]})
     candidates = ks.run_cancellable(keenable.search_sources, cit.claim, max_results=3)
@@ -1303,15 +1329,18 @@ def _attempt_heal(
                 None,
                 search_hash,
                 None,
+                "replace",
             )
-        return "NEEDS_REVIEW", f"Conservative review required ({initial_reason})", None, search_hash, None
+        return "NEEDS_REVIEW", f"Conservative review required ({initial_reason})", None, search_hash, None, "replace"
 
     last_hash = search_hash
-    for cand_url in tried_urls:
+
+    def _try_candidate_url(cand_url: str, *, edit_mode: str) -> tuple[str, str, str | None, str, GroundingResult | None, str] | None:
+        nonlocal last_hash
         if ks.is_triggered():
             raise KillSwitchTriggered(ks.reason)
         if not can_call_tool():
-            break
+            return None
         policy.check_tool_call("keenable_fetch", {"url": cand_url})
         cand_page = ks.run_cancellable(keenable.fetch_markdown, cand_url)
         inc_tool()
@@ -1320,7 +1349,7 @@ def _attempt_heal(
         if cassette is not None:
             last_hash = cassette.record("keenable_fetch", cand_url, serialize_page_result(cand_page))
         if not cand_page.ok:
-            continue
+            return None
 
         fw_cand = inspect_content(cand_page.content)
         if fw_cand.status == "QUARANTINED":
@@ -1334,9 +1363,9 @@ def _attempt_heal(
                 decision="QUARANTINED",
                 reason="Candidate page quarantined; rejected",
             )
-            continue
+            return None
         if fw_cand.status != "PASSED":
-            continue
+            return None
 
         cand_verdict, overlap, llm_hash = verify_fn(cit.claim, fw_cand.clean_text, cand_url)
         if llm_hash:
@@ -1348,6 +1377,7 @@ def _attempt_heal(
                 None,
                 last_hash,
                 None,
+                edit_mode,
             )
         cand_grounding: GroundingResult | None = None
         if cand_verdict.supports and not cand_verdict.degraded:
@@ -1361,6 +1391,7 @@ def _attempt_heal(
             heal_args: dict[str, Any] = {
                 "old_url": failed_url,
                 "new_url": cand_url,
+                "edit_mode": edit_mode,
                 "archive": str(archive_path),
             }
             if cand_grounding is not None and cand_grounding.ok:
@@ -1372,20 +1403,63 @@ def _attempt_heal(
                 input_text=failed_url,
                 tool="archive_write",
                 args=heal_args,
-                result_summary=f"Healed to {cand_url} (overlap={overlap:.2f})",
+                result_summary=f"Healed via {edit_mode} to {cand_url} (overlap={overlap:.2f})",
                 decision="HEALED",
                 reason=cand_verdict.reason,
-                provider_tier=cand_page.tier,
+                provider_tier="wayback" if edit_mode == "append_archived" else cand_page.tier,
                 response_hash=last_hash,
+            )
+            detail_msg = (
+                f"Archived snapshot linked beside {failed_url} -> {cand_url} "
+                if edit_mode == "append_archived"
+                else f"Replaced {failed_url} -> {cand_url} "
             )
             return (
                 "HEALED",
-                f"Replaced {failed_url} -> {cand_url} (confidence={cand_verdict.confidence:.2f}, overlap={overlap:.2f})",
+                f"{detail_msg}(confidence={cand_verdict.confidence:.2f}, overlap={overlap:.2f})",
                 cand_url,
                 last_hash,
                 cand_grounding,
+                edit_mode,
             )
+        return None
+
+    for cand_url in tried_urls:
+        outcome = _try_candidate_url(cand_url, edit_mode="replace")
+        if outcome is not None:
+            return outcome
+
+    # P4b: Opt-in Wayback availability fallback (same fetch, firewall, and verbatim quote checks)
+    if wayback is not None and getattr(wayback, "enabled", False) and can_call_tool():
+        policy.check_tool_call("wayback_lookup", {"url": failed_url})
+        snap = ks.run_cancellable(wayback.lookup, failed_url)
+        inc_tool()
+        if record_net is not None:
+            record_net(bool(getattr(snap, "cached", False)) if snap is not None else False)
+        if cassette is not None:
+            last_hash = cassette.record(
+                "wayback_lookup",
+                failed_url,
+                {
+                    "found": snap is not None,
+                    "original_url": failed_url,
+                    "snapshot_url": snap.snapshot_url if snap is not None else "",
+                    "timestamp": snap.timestamp if snap is not None else "",
+                    "status": snap.status if snap is not None else "",
+                },
+            )
+        if snap is not None:
+            try:
+                snap_url = validate_url(snap.snapshot_url)
+            except Exception:
+                snap_url = ""
+            if snap_url and snap_url not in seen_urls:
+                seen_urls.add(snap_url)
+                tried_urls.append(snap_url)
+                wb_outcome = _try_candidate_url(snap_url, edit_mode="append_archived")
+                if wb_outcome is not None:
+                    return wb_outcome
 
     if tried_urls:
-        return "NEEDS_REVIEW", f"{initial_reason}; candidates={tried_urls}", None, last_hash, None
-    return "NEEDS_REVIEW", initial_reason, None, last_hash, None
+        return "NEEDS_REVIEW", f"{initial_reason}; candidates={tried_urls}", None, last_hash, None, "replace"
+    return "NEEDS_REVIEW", initial_reason, None, last_hash, None, "replace"

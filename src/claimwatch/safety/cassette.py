@@ -197,6 +197,30 @@ class _ReplayScholarlyClient:
         ]
 
 
+class _ReplayWaybackClient:
+    def __init__(self, player: "CassettePlayer") -> None:
+        self._player = player
+        self.enabled = True
+
+    def close(self) -> None:
+        return None
+
+    def lookup(self, target_url: str) -> Any:
+        from claimwatch.tools.wayback import WaybackSnapshot
+
+        rec = self._player.pop("wayback_lookup", target_url)
+        p = rec["payload"]
+        if not p.get("found"):
+            return None
+        return WaybackSnapshot(
+            original_url=str(p.get("original_url", target_url)),
+            snapshot_url=str(p["snapshot_url"]),
+            timestamp=str(p.get("timestamp", "")),
+            status=str(p.get("status", "200")),
+            cached=True,
+        )
+
+
 class _ReplayLLMClient(LLMClient):
     def __init__(self, player: "CassettePlayer") -> None:
         self._player = player
@@ -301,6 +325,9 @@ class CassettePlayer:
 
     def scholarly(self) -> _ReplayScholarlyClient:
         return _ReplayScholarlyClient(self)
+
+    def wayback(self) -> _ReplayWaybackClient:
+        return _ReplayWaybackClient(self)
 
     def llm(self) -> _ReplayLLMClient:
         return _ReplayLLMClient(self)

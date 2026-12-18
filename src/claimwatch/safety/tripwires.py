@@ -128,7 +128,7 @@ class TripwireMonitor:
     def __init__(
         self,
         *,
-        max_uncached_calls_per_item: int = 6,
+        max_uncached_calls_per_item: int = 10,
         max_consecutive_no_progress: int = 5,
     ) -> None:
         self.max_uncached_calls_per_item = max_uncached_calls_per_item

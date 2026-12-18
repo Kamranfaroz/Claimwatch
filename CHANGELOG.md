@@ -4,6 +4,11 @@ All notable changes to Claimwatch are documented in this file.
 
 ## [Unreleased]
 
+### Added (v0.3.0 P4b - Opt-in Wayback Machine fallback)
+- Opt-in `WaybackClient` (`src/claimwatch/tools/wayback.py`) using `https://archive.org/wayback/available` (`ENABLE_WAYBACK_FALLBACK=false` default, `WAYBACK_TIMEOUT_SECONDS=4.0` clamped `<= 5.0s`), shared `RateLimiter`, strict `archive.org` host allowlist, fail-soft handling (`503`/`529`/hangs/empty responses), and negative-result disk caching.
+- `add_archived_citation_link()` (`src/claimwatch/agent/extract.py`) and `append_archived` mode in `loop.py` and `apply.py` keep original URLs intact and insert `([archived](snapshot_url))` adjacently after running the same fetch, firewall, and verbatim-quote grounding pipeline.
+- Cassette replay (`wayback_lookup`) and stub-server outage/poisoning tests (`tests/test_p4b_wayback.py`).
+
 ### Added (v0.3.0 P4a - Human-only apply & undo)
 - Standalone human-only `src/claimwatch/apply.py` (`claimwatch apply --run <id> [--dry-run] [--yes] [--only ...] [--interactive]` and `claimwatch apply --undo <run_id>`), verified by an AST import-graph test so `agent/`, `tools/`, and `llm/` cannot import or invoke it.
 - Run manifests (`<CLAIMWATCH_HOME>/runs/<run_id>.json`), external backups (`<CLAIMWATCH_HOME>/backups/<run_id>/`), and per-file rollback journals (`<CLAIMWATCH_HOME>/journals/<run_id>.json`) resolved via `CLAIMWATCH_HOME` / `LOCALAPPDATA` / `XDG_DATA_HOME`.

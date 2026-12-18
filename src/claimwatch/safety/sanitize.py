@@ -60,6 +60,18 @@ def _strip_hidden_and_control(text: str) -> str:
     return "".join(out)
 
 
+def _replace_non_url_base64(match: re.Match[str], full_text: str) -> str:
+    token = match.group(0)
+    if "/" in token and not token.endswith("="):
+        # Preserve multi-segment HTTP(S) URL paths whose segments are each short plain words.
+        prefix = full_text[max(0, match.start() - 160) : match.start()]
+        last_ws = max(prefix.rfind(" "), prefix.rfind("\t"), prefix.rfind("\n"), prefix.rfind("\r"))
+        url_head = prefix[last_ws + 1 :].lower()
+        if url_head.startswith(("http://", "https://")) and all(len(seg) < 32 for seg in token.split("/")):
+            return token
+    return "[REDACTED-PAYLOAD]"
+
+
 def sanitize_report_cell(text: str, *, max_len: int = 80) -> str:
     """Keep normal study text readable while blocking HTML, control chars, creds, and injection strings."""
     cleaned = _strip_hidden_and_control(text or "")
@@ -69,7 +81,7 @@ def sanitize_report_cell(text: str, *, max_len: int = 80) -> str:
 
     for _label, pat in _OVERRIDE_PATTERNS:
         cleaned = pat.sub("[REDACTED-PAYLOAD]", cleaned)
-    cleaned = _BASE64_BLOB_RE.sub("[REDACTED-PAYLOAD]", cleaned)
+    cleaned = _BASE64_BLOB_RE.sub(lambda m: _replace_non_url_base64(m, cleaned), cleaned)
     cleaned = _HEX_BLOB_RE.sub("[REDACTED-PAYLOAD]", cleaned)
 
     cleaned = cleaned.replace("|", "/").replace("\r", " ").replace("\n", " ").replace("\t", " ")

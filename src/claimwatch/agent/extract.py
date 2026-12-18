@@ -667,6 +667,45 @@ def replace_citation_url(markdown_text: str, old_url: str, new_url: str) -> tupl
     return updated, True
 
 
+def add_archived_citation_link(markdown_text: str, original_url: str, snapshot_url: str) -> tuple[str, bool]:
+    """Keep original_url intact and insert `([archived](snapshot_url))` adjacent to active occurrences."""
+    if not original_url or not snapshot_url or original_url == snapshot_url:
+        return markdown_text, False
+    if original_url not in markdown_text or snapshot_url in markdown_text:
+        return markdown_text, False
+
+    cleaned = _strip_comments_and_code(markdown_text)
+    ref_defs, inline_links, autolinks, bare_urls = _scan_all_links(cleaned)
+    direct_matches = [sp for sp in [*inline_links, *autolinks, *bare_urls] if sp.url == original_url]
+    ref_matches = [sp for sp in ref_defs if sp.url == original_url]
+    if not direct_matches and not ref_matches:
+        return markdown_text, False
+
+    eol = "\r\n" if "\r\n" in markdown_text else "\n"
+    suffix = f" ([archived]({snapshot_url}))"
+    updated = markdown_text
+
+    # Apply direct span insertions right-to-left
+    insert_offsets: list[tuple[int, str]] = [(sp.outer_end, suffix) for sp in direct_matches]
+
+    # For reference definitions, prefer adjacent insertion right after matching [text][label] uses
+    matching_labels = {sp.label.lower() for sp in ref_matches}
+    matched_ref_uses: set[str] = set()
+    if matching_labels:
+        for m in _REF_USE_RE.finditer(cleaned):
+            lbl = (m.group(2) or m.group(1)).strip().lower()
+            if lbl in matching_labels:
+                insert_offsets.append((m.end(), suffix))
+                matched_ref_uses.add(lbl)
+        for sp in ref_matches:
+            if sp.label.lower() not in matched_ref_uses:
+                insert_offsets.append((sp.outer_end, f"{eol}Archived snapshot: ([archived]({snapshot_url}))"))
+
+    for pos, text_to_insert in sorted(insert_offsets, key=lambda item: item[0], reverse=True):
+        updated = updated[:pos] + text_to_insert + updated[pos:]
+    return updated, bool(insert_offsets)
+
+
 def scan_vault_inputs(vault_dir: Path, *, include_sidecars: bool = False) -> tuple[list[Path], list[Path]]:
     """Return sorted (markdown_notes, sidecar_files), always skipping hidden dot-folders & archive/quarantine."""
     excluded_dirs = {"archive", "quarantine", "node_modules"}

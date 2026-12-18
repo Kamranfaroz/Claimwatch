@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from claimwatch.agent.extract import replace_citation_url
+from claimwatch.agent.extract import add_archived_citation_link, replace_citation_url
 from claimwatch.config import get_claimwatch_home
 from claimwatch.safety.audit import AuditLogger
 from claimwatch.safety.errors import ClaimWatchError
@@ -246,8 +246,12 @@ def apply_run(
         for ed in file_edits:
             old_url = str(ed.get("old_url") or "")
             new_url = str(ed.get("new_url") or "")
+            edit_mode = str(ed.get("edit_mode") or "replace")
             before_step = working_text
-            after_step, changed = replace_citation_url(working_text, old_url, new_url)
+            if edit_mode == "append_archived":
+                after_step, changed = add_archived_citation_link(working_text, old_url, new_url)
+            else:
+                after_step, changed = replace_citation_url(working_text, old_url, new_url)
             if not changed:
                 continue
             working_text = after_step

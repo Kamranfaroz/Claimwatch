@@ -60,6 +60,13 @@ def _opt_float_env(env: dict[str, str], name: str) -> float | None:
         return None
 
 
+def _bool_env(env: dict[str, str], name: str, default: bool = False) -> bool:
+    raw = env.get(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on"}
+
+
 def get_claimwatch_home() -> Path:
     """Resolve human-only state/backup directory via CLAIMWATCH_HOME, LOCALAPPDATA, or XDG_DATA_HOME."""
     override = os.environ.get("CLAIMWATCH_HOME", "").strip()
@@ -98,6 +105,8 @@ class Config:
     output_cost_per_1m_usd: float | None = None
     audit_fsync: str = "always"
     home_dir: Path | None = None
+    enable_wayback_fallback: bool = False
+    wayback_timeout_seconds: float = 4.0
 
     @property
     def effective_home_dir(self) -> Path:
@@ -145,6 +154,8 @@ class Config:
 
         raw_fsync = merged.get("AUDIT_FSYNC", "").strip().lower()
         audit_fsync = raw_fsync if raw_fsync in {"always", "critical"} else "always"
+        enable_wayback = _bool_env(merged, "ENABLE_WAYBACK_FALLBACK", False)
+        wayback_timeout = min(5.0, max(0.5, _float_env(merged, "WAYBACK_TIMEOUT_SECONDS", 4.0)))
 
         return cls(
             project_root=root,
@@ -168,4 +179,6 @@ class Config:
             input_cost_per_1m_usd=_opt_float_env(merged, "INPUT_COST_PER_1M_USD"),
             output_cost_per_1m_usd=_opt_float_env(merged, "OUTPUT_COST_PER_1M_USD"),
             audit_fsync=audit_fsync,
+            enable_wayback_fallback=enable_wayback,
+            wayback_timeout_seconds=wayback_timeout,
         )

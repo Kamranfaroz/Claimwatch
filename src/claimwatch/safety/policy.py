@@ -24,6 +24,7 @@ ALLOWED_TOOLS: frozenset[str] = frozenset(
         "keenable_fetch",
         "keenable_search",
         "scholarly_search",
+        "wayback_lookup",
         "llm_verify",
         "archive_write",
         "quarantine_write",
@@ -143,7 +144,7 @@ class PolicyGate:
         if tool_name in SIDE_EFFECT_TOOLS:
             self._assert_trace_healthy()
         args = args or {}
-        if tool_name in {"keenable_fetch", "keenable_search"} and "url" in args:
+        if tool_name in {"keenable_fetch", "keenable_search", "wayback_lookup"} and "url" in args:
             validate_url(str(args["url"]))
         if tool_name in {"archive_write", "quarantine_write", "note_heal_write", "report_write"}:
             path = args.get("path")

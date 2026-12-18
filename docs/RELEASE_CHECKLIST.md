@@ -30,9 +30,9 @@ These tools are configured and pinned by 40-char commit SHAs, but were **not** i
 - **Packaging Check (`build` / `twine` / CycloneDX SBOM):** `.github/workflows/release.yml` (`python -m build`, `twine check dist/*`, CycloneDX SBOM, GitHub Release upload only — PyPI `claimwatch` returned HTTP `404` / unclaimed; PyPI publish intentionally omitted until approved).
 - **Manual Live Suite:** `.github/workflows/live-manual.yml` (`workflow_dispatch` only with `GEMINI_API_KEY`; note live Gemini verification + failover previously passed `2 passed` on `main` @ `v0.2.1` after switching default `MODEL_NAME` to `gemini-2.5-flash`).
 
-## 4. Human Release Gates Before Tagging / Pushing
+## 4. Release Status (Kamran Faroze)
 
-- [x] Review and approve final commit on `feat/v0.4.0`
-- [x] Merge `feat/v0.4.0` into `main` and create annotated tag `v0.4.0`
-- [x] Push `main` and tags (`v0.1-agentware-submission`, `v0.2.0`, `v0.2.1`, `v0.3.0`, `v0.4.0`) to GitHub when ready
-- [ ] Confirm whether to publish `claimwatch` on PyPI after inspecting `.github/workflows/release.yml` CI run
+- [x] Verified and merged `v0.4.0` -> `main` and tagged `v0.4.0`
+- [x] Pushed `main` and release tags (`v0.1-agentware-submission`, `v0.2.0`, `v0.2.1`, `v0.3.0`, `v0.4.0`, `v0.4.2`, `v0.4.3`)
+- [x] GitHub Releases (`v0.4.2`, `v0.4.3`) built and attached `.whl`, `.tar.gz`, and `sbom.cdx.json` via `.github/workflows/release.yml`
+- [ ] Optional future step: publish `claimwatch` to PyPI when ready

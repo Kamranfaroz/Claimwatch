@@ -32,8 +32,7 @@ tests/regressions/evasion_*_*.json
 STOP.flag
 *.log
 
-# Local notes & hackathon scratch (kept locally, not pushed)
-ANTIGRAVITY_PROMPT.md
+# Local notes & scratch files
 YOU_DO_THIS.md
 RULES.md
 PLAN.md

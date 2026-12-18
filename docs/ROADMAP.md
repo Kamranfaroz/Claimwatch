@@ -2,13 +2,12 @@
 
 Notes on how Claimwatch is going from its hackathon build (`v0.1.0`) to a reliable tool I can run on my own Markdown vaults (`v0.4.0`). All paths below are relative to the repo root.
 
-## How We Work
+## How It Was Built
 
-- One stage and one branch at a time (`feat/v0.2.1`, `feat/v0.3.0`, `feat/v0.4.0`).
-- After each phase: run `pytest -q -m "not live"`, `ruff`, and `pyright` (on `src/claimwatch/safety/`), update `CHANGELOG.md` and `docs/ROADMAP_PROGRESS.md`, and commit on the stage branch.
-- Stop at the end of every stage with test results and open risks, and wait for `"go stage N"`. Never push, tag, merge, or install tools without asking.
-- Never commit `.env`, `.cache/`, or `traces/cassettes/`. Keep API keys and local paths out of logs and docs.
-- Keep all safety and runtime primitives self-contained in pure stdlib where practical and check licenses for any new dependencies.
+- Built and maintained by Kamran Faroze, working one milestone branch at a time (`feat/v0.2.1`, `feat/v0.3.0`, `feat/v0.4.0`) before merging to `main`.
+- Ran `pytest -q -m "not live"`, `ruff`, and `pyright` after each phase and updated `CHANGELOG.md` and `docs/ROADMAP_PROGRESS.md`.
+- Kept `.env`, `.cache/`, and `traces/cassettes/` out of git, and scrubbed secrets and local paths from logs and docs.
+- Kept all safety and runtime primitives self-contained in pure stdlib where practical and checked licenses for any new dependencies.
 
 ## Stage 0: Clean v0.2.0 Baseline (`main`)
 
@@ -39,4 +38,4 @@ Notes on how Claimwatch is going from its hackathon build (`v0.1.0`) to a reliab
 - **P5b (Scaled redteam):** 200+ deterministic mock attacks in CI (`BREACH = 0`) plus a 15-25 attack manual `--target-live` slice, triage all `PARTIAL`s, compact `tests/redteam/corpus.jsonl`, and versioned `docs/redteam/vX.Y.Z.md`.
 - **P5c (Docs & demo script):** `THREAT_MODEL.md`, `SECURITY.md`, Mermaid diagram, updated `README.md` with real `eval` output metrics, `CONTRIBUTING.md`, `CHANGELOG.md`, license notes, and `scripts/demo_script.md` for recording a clip myself.
 - **P5d (Packaging):** Ship `sample_vault` and `fixtures` as package data with `importlib.resources` fallback in `config.py`/`demo.py`, check `python -m build` + `twine check`, test installing the wheel into a fresh venv, wire GitHub Release artifacts (no auto-PyPI publish).
-- **P5e (Final audit):** Run all checks, fill `docs/RELEASE_CHECKLIST.md`, bump to `0.4.0`, final hard stop.
+- **P5e (Final audit):** Run all checks, fill `docs/RELEASE_CHECKLIST.md`, bump to `0.4.0`, and tag the release.

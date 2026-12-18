@@ -64,7 +64,7 @@ Every tool call passes `PolicyGate.check_tool_call()` in `src/claimwatch/safety/
 - **Mock / Degraded fallback:** Mock mode uses deterministic rule-based verification + verbatim grounding at `$0.00`; degraded live mode falls back conservatively to `NEEDS_REVIEW` (`src/claimwatch/llm/mock.py`).
 
 ### Development Tools & Libraries
-- Built as a student project and hardened across `v0.1`–`v0.4.0` using Antigravity IDE alongside local pytest, ruff, pyright, and sandboxed redteam testing.
+- Built and maintained by **Kamran Faroze** using Python 3.11–3.13, `pytest`, `ruff`, `pyright`, `bandit`, and sandboxed redteam testing.
 - **Stack:** Python 3.11–3.13, `httpx`, `rich`, `GitPython`, `defusedxml`, `google-genai`, `pytest`.
 
 ---

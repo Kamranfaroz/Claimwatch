@@ -40,10 +40,12 @@ class _ScannedSpan:
     label: str = ""
 
 
-def _strip_comments_and_code(text: str) -> str:
+def _strip_comments_and_code(text: str, *, keep_frontmatter: bool = False) -> str:
     """Use the shared Markdown block parser to blank inert blocks and inline-code URLs/examples."""
     parsed = parse_markdown_blocks(text, include_html_comments=True)
-    to_blank = list(parsed.inert_spans)
+    to_blank = [
+        sp for sp in parsed.inert_spans if not (keep_frontmatter and sp.kind == "yaml_frontmatter")
+    ]
     for sp in parsed.inline_code_spans:
         norm = unicodedata.normalize("NFKC", sp.text)
         if _INLINE_URL_RE.search(sp.text) or _matches_override(norm) or _matches_conflict(norm):
@@ -419,7 +421,7 @@ def _scan_bare_urls(cleaned: str, blocked: list[tuple[int, int]]) -> list[_Scann
         paren_depth = 0
         while i < n:
             ch = cleaned[i]
-            if ch in (" ", "\t", "\n", "\r", "<", ">", "[", "]"):
+            if ch in (" ", "\t", "\n", "\r", "<", ">", "[", "]", '"', "'"):
                 break
             if ch == "(":
                 paren_depth += 1
@@ -486,9 +488,105 @@ def _clean_claim_sentence(line: str) -> str:
     return text
 
 
-def extract_citations(markdown_text: str, note_rel_path: str) -> list[ExtractedCitation]:
-    """Extract (claim, url) pairs from inline links, reference/footnote links, and bare URLs."""
+_FM_OPEN_RE = re.compile(r"^\ufeff?---[ \t]*\r?\n")
+_FM_CLOSE_RE = re.compile(r"^(?:---|\.\.\.)[ \t]*\r?$", re.MULTILINE)
+_FM_KV_RE = re.compile(r"^([A-Za-z0-9_-]+)[ \t]*:[ \t]*(.*)$")
+
+
+def parse_frontmatter_sources(
+    markdown_text: str,
+    keys: tuple[str, ...] | list[str] = (),
+) -> tuple[str, int, list[tuple[int, str, str, str]], str]:
+    """Minimal stdlib key:value frontmatter parser (no YAML dependency).
+
+    Returns (raw_frontmatter_text, end_offset_in_markdown, matching_entries, body_claim_hint),
+    where matching_entries contains (line_number, key, clean_value, raw_value).
+    """
+    m_open = _FM_OPEN_RE.match(markdown_text)
+    if not m_open:
+        return "", 0, [], ""
+    rest = markdown_text[m_open.end() :]
+    m_close = _FM_CLOSE_RE.search(rest)
+    if not m_close:
+        return "", 0, [], ""
+
+    fm_raw = rest[: m_close.start()]
+    close_line_end = rest.find("\n", m_close.end())
+    end_offset = m_open.end() + (close_line_end + 1 if close_line_end != -1 else len(rest))
+
+    allowed = {k.strip().lower() for k in keys if k.strip()}
+    entries: list[tuple[int, str, str, str]] = []
+    meta_hints: dict[str, str] = {}
+
+    def _strip_quotes_and_comment(val: str) -> str:
+        s = val.strip()
+        if not s:
+            return ""
+        if len(s) >= 2 and s[0] == s[-1] and s[0] in {'"', "'"}:
+            return s[1:-1].strip()
+        hash_idx = s.find(" #")
+        if hash_idx != -1:
+            s = s[:hash_idx].strip()
+        if len(s) >= 2 and s[0] == s[-1] and s[0] in {'"', "'"}:
+            return s[1:-1].strip()
+        return s
+
+    start_line_no = markdown_text[: m_open.end()].count("\n") + 1
+    for idx, raw_line in enumerate(fm_raw.splitlines(), start=start_line_no):
+        line_stripped = raw_line.rstrip("\r").strip()
+        if not line_stripped or line_stripped.startswith("#"):
+            continue
+        m_kv = _FM_KV_RE.match(line_stripped)
+        if not m_kv:
+            continue
+        key_raw, val_raw = m_kv.group(1), m_kv.group(2)
+        key_low = key_raw.lower()
+        clean_val = _strip_quotes_and_comment(val_raw)
+        if key_low in {"claim", "title", "summary", "topic"} and clean_val:
+            meta_hints[key_low] = clean_val
+        if allowed and key_low in allowed and clean_val:
+            entries.append((idx, key_raw, clean_val, val_raw.strip()))
+
+    body_text = markdown_text[end_offset:]
+    body_hint = ""
+    for line in body_text.splitlines():
+        cand = _clean_claim_sentence(line)
+        if cand:
+            body_hint = cand
+            break
+
+    claim_hint = (
+        meta_hints.get("claim")
+        or body_hint
+        or meta_hints.get("title")
+        or meta_hints.get("summary")
+        or meta_hints.get("topic")
+        or ""
+    )
+    if meta_hints.get("title") and body_hint and meta_hints["title"].lower() not in body_hint.lower():
+        claim_hint = f"{meta_hints['title']}: {body_hint}"
+
+    return fm_raw, end_offset, entries, claim_hint
+
+
+def extract_citations(
+    markdown_text: str,
+    note_rel_path: str,
+    *,
+    frontmatter_keys: tuple[str, ...] | list[str] | None = None,
+    frontmatter_source_text: str | None = None,
+) -> list[ExtractedCitation]:
+    """Extract (claim, url) pairs from inline links, reference/footnote links, bare URLs, and optional frontmatter."""
     cleaned = _strip_comments_and_code(markdown_text)
+    fm_entries: list[tuple[int, str, str, str]] = []
+    fm_claim_hint = ""
+    if frontmatter_keys:
+        fm_src = frontmatter_source_text if frontmatter_source_text is not None else markdown_text
+        _, fm_end, fm_entries, fm_claim_hint = parse_frontmatter_sources(fm_src, frontmatter_keys)
+        if fm_end > 0 and frontmatter_source_text is None:
+            fm_prefix = "".join("\n" if ch == "\n" else (" " if ch != "\r" else "\r") for ch in cleaned[:fm_end])
+            cleaned = fm_prefix + cleaned[fm_end:]
+
     lines = [ln.rstrip("\r") for ln in cleaned.split("\n")]
     ref_defs_spans, inline_spans, autolink_spans, bare_spans = _scan_all_links(cleaned)
 
@@ -629,56 +727,129 @@ def extract_citations(markdown_text: str, note_rel_path: str) -> list[ExtractedC
                 )
             )
 
+    # 4. Optional frontmatter key: value sources (--frontmatter-keys)
+    for fm_line, fm_key, fm_url, fm_raw_val in fm_entries:
+        key = (fm_line, fm_url)
+        if key not in seen_spans:
+            seen_spans.add(key)
+            results.append(
+                ExtractedCitation(
+                    note_rel_path=note_rel_path,
+                    line_number=fm_line,
+                    claim=fm_claim_hint or fm_key,
+                    url=fm_url,
+                    anchor_text=fm_key,
+                    kind="frontmatter",
+                    raw_match=f"{fm_key}: {fm_raw_val}",
+                )
+            )
+
     return results
 
 
-def replace_citation_url(markdown_text: str, old_url: str, new_url: str) -> tuple[str, bool]:
+def _find_frontmatter_url_spans(markdown_text: str, target_url: str) -> list[tuple[int, int, int]]:
+    """Return exact (url_start, url_end, after_closing_quote_offset) spans inside leading frontmatter lines."""
+    m_open = _FM_OPEN_RE.match(markdown_text)
+    if not m_open or not target_url:
+        return []
+    rest = markdown_text[m_open.end() :]
+    m_close = _FM_CLOSE_RE.search(rest)
+    if not m_close:
+        return []
+    fm_start = m_open.end()
+    fm_end = fm_start + m_close.start()
+    spans: list[tuple[int, int, int]] = []
+    pos = fm_start
+    for raw_line in markdown_text[fm_start:fm_end].splitlines(keepends=True):
+        line_no_eol = raw_line.rstrip("\r\n")
+        m_kv = _FM_KV_RE.match(line_no_eol.strip())
+        if m_kv:
+            idx = line_no_eol.find(target_url)
+            if idx != -1:
+                u_start = pos + idx
+                u_end = u_start + len(target_url)
+                trail = u_end
+                if trail < pos + len(line_no_eol) and markdown_text[trail] in {'"', "'"}:
+                    trail += 1
+                spans.append((u_start, u_end, trail))
+        pos += len(raw_line)
+    return spans
+
+
+def replace_citation_url(
+    markdown_text: str,
+    old_url: str,
+    new_url: str,
+    *,
+    allow_frontmatter: bool = False,
+) -> tuple[str, bool]:
     """Replace active occurrences of old_url with new_url, preserving inert spans, formatting, and EOL/BOM."""
     if not old_url or old_url == new_url or old_url not in markdown_text:
         return markdown_text, False
 
-    cleaned = _strip_comments_and_code(markdown_text)
+    cleaned = _strip_comments_and_code(markdown_text, keep_frontmatter=allow_frontmatter)
+    _, fm_end, _, _ = parse_frontmatter_sources(markdown_text, ()) if allow_frontmatter else ("", 0, [], "")
     ref_defs, inline_links, autolinks, bare_urls = _scan_all_links(cleaned)
     matches = [sp for sp in [*ref_defs, *inline_links, *autolinks, *bare_urls] if sp.url == old_url]
-    if not matches:
+    fm_spans = _find_frontmatter_url_spans(markdown_text, old_url) if allow_frontmatter else []
+    if not matches and not fm_spans:
         return markdown_text, False
 
     eol = "\r\n" if "\r\n" in markdown_text else "\n"
     comment = f"<!-- was: {old_url} -->"
-    updated = markdown_text
-    # Apply right-to-left so earlier string offsets remain valid
-    for sp in sorted(matches, key=lambda item: item.url_start, reverse=True):
-        if sp.kind == "ref_def":
-            updated = (
-                updated[: sp.url_start]
-                + new_url
-                + updated[sp.url_end : sp.outer_end]
-                + f"{eol}{comment}"
-                + updated[sp.outer_end :]
+    edits: list[tuple[int, int, str]] = []
+    seen_url_starts: set[int] = set()
+
+    for u_start, u_end, trail in fm_spans:
+        seen_url_starts.add(u_start)
+        edits.append(
+            (u_start, trail, f"{new_url}{markdown_text[u_end:trail]} # was: {old_url}")
+        )
+
+    for sp in matches:
+        if sp.url_start in seen_url_starts:
+            continue
+        if fm_end > 0 and sp.url_end <= fm_end:
+            trail_end = sp.outer_end
+            if trail_end < len(markdown_text) and markdown_text[trail_end] in {'"', "'"}:
+                trail_end += 1
+            edits.append(
+                (sp.url_start, trail_end, f"{new_url}{markdown_text[sp.url_end:trail_end]} # was: {old_url}")
+            )
+        elif sp.kind == "ref_def":
+            edits.append(
+                (sp.url_start, sp.outer_end, f"{new_url}{markdown_text[sp.url_end:sp.outer_end]}{eol}{comment}")
             )
         else:
-            updated = (
-                updated[: sp.url_start]
-                + new_url
-                + updated[sp.url_end : sp.outer_end]
-                + f" {comment}"
-                + updated[sp.outer_end :]
+            edits.append(
+                (sp.url_start, sp.outer_end, f"{new_url}{markdown_text[sp.url_end:sp.outer_end]} {comment}")
             )
-    return updated, True
+
+    updated = markdown_text
+    for s_pos, e_pos, repl in sorted(edits, key=lambda item: item[0], reverse=True):
+        updated = updated[:s_pos] + repl + updated[e_pos:]
+    return updated, bool(edits)
 
 
-def add_archived_citation_link(markdown_text: str, original_url: str, snapshot_url: str) -> tuple[str, bool]:
+def add_archived_citation_link(
+    markdown_text: str,
+    original_url: str,
+    snapshot_url: str,
+    *,
+    allow_frontmatter: bool = False,
+) -> tuple[str, bool]:
     """Keep original_url intact and insert `([archived](snapshot_url))` adjacent to active occurrences."""
     if not original_url or not snapshot_url or original_url == snapshot_url:
         return markdown_text, False
     if original_url not in markdown_text or snapshot_url in markdown_text:
         return markdown_text, False
 
-    cleaned = _strip_comments_and_code(markdown_text)
+    cleaned = _strip_comments_and_code(markdown_text, keep_frontmatter=allow_frontmatter)
     ref_defs, inline_links, autolinks, bare_urls = _scan_all_links(cleaned)
     direct_matches = [sp for sp in [*inline_links, *autolinks, *bare_urls] if sp.url == original_url]
     ref_matches = [sp for sp in ref_defs if sp.url == original_url]
-    if not direct_matches and not ref_matches:
+    fm_spans = _find_frontmatter_url_spans(markdown_text, original_url) if allow_frontmatter else []
+    if not direct_matches and not ref_matches and not fm_spans:
         return markdown_text, False
 
     eol = "\r\n" if "\r\n" in markdown_text else "\n"
@@ -687,6 +858,10 @@ def add_archived_citation_link(markdown_text: str, original_url: str, snapshot_u
 
     # Apply direct span insertions right-to-left
     insert_offsets: list[tuple[int, str]] = [(sp.outer_end, suffix) for sp in direct_matches]
+    seen_ends = {sp.outer_end for sp in direct_matches}
+    for _, u_end, trail in fm_spans:
+        if u_end not in seen_ends and trail not in seen_ends:
+            insert_offsets.append((trail, f" # archived: {snapshot_url}"))
 
     # For reference definitions, prefer adjacent insertion right after matching [text][label] uses
     matching_labels = {sp.label.lower() for sp in ref_matches}
@@ -706,16 +881,44 @@ def add_archived_citation_link(markdown_text: str, original_url: str, snapshot_u
     return updated, bool(insert_offsets)
 
 
+_WATCH_IGNORED_SUFFIXES: frozenset[str] = frozenset(
+    {".swp", ".swo", ".swn", ".tmp", ".temp", ".bak", ".part", ".crdownload", ".partial"}
+)
+
+
+def is_ignored_watch_path(rel_path: Path) -> bool:
+    """Return True for editor swap/temp/sync files, dotfiles, and hidden dot-folders."""
+    parts = rel_path.parts
+    if not parts:
+        return True
+    if any(part.startswith(".") for part in parts):
+        return True
+    name = parts[-1]
+    lower = name.lower()
+    if lower in {"thumbs.db", "desktop.ini", "4913"}:
+        return True
+    if name.endswith("~") or (name.startswith("#") and name.endswith("#")):
+        return True
+    if name.startswith(("~$", ".~lock.", "~syncthing~")) or ".syncthing." in lower:
+        return True
+    if Path(lower).suffix in _WATCH_IGNORED_SUFFIXES:
+        return True
+    return False
+
+
 def scan_vault_inputs(vault_dir: Path, *, include_sidecars: bool = False) -> tuple[list[Path], list[Path]]:
-    """Return sorted (markdown_notes, sidecar_files), always skipping hidden dot-folders & archive/quarantine."""
+    """Return sorted (markdown_notes, sidecar_files), skipping dot-folders, editor temp files, & archive/quarantine."""
     excluded_dirs = {"archive", "quarantine", "node_modules"}
     notes: list[Path] = []
     sidecars: list[Path] = []
     for path in vault_dir.rglob("*"):
         if not path.is_file():
             continue
-        rel_dir_parts = path.relative_to(vault_dir).parts[:-1]
+        rel = path.relative_to(vault_dir)
+        rel_dir_parts = rel.parts[:-1]
         if any(part.startswith(".") or part in excluded_dirs for part in rel_dir_parts):
+            continue
+        if is_ignored_watch_path(rel):
             continue
         suffix = path.suffix.lower()
         if suffix == ".md":

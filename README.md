@@ -87,7 +87,7 @@ Copy `.env.example` to `.env` (already gitignored) if you want to run live:
 ### Test Run Cost & Rate Limits
 - **Mock mode (`--mock` or empty `.env`):** `$0.00` (reads `fixtures/` + runs local token overlap).
 - **Live run on `sample_vault/`:** `$0.00` on Gemini's free tier + Keenable's free tier (or keyless `/public`). One pass uses roughly 7-10 LLM calls and 14-18 fetch/search calls, and `.cache/` caches results across repeats.
-- **Rate limits & fallbacks:** A shared client limiter caps outbound calls to **`<= 5 req/s`** and **`<= 500 req/hr`** across Keenable, CrossRef, and arXiv. On HTTP `429` or `503`, `ResilientLLMRouter` backs off using `Retry-After`, fails over from `MODEL_NAME` (`gemini-3.8-flash`) to `FALLBACK_MODEL` (`gemini-3.5-flash-lite`), and degrades to rule-based overlap if quota runs out (you can see this exact `MODEL_SWITCH` recovery in `traces/live-20261128-112552-164503.jsonl`).
+- **Rate limits & fallbacks:** A shared client limiter caps outbound calls to **`<= 5 req/s`** and **`<= 500 req/hr`** across Keenable, CrossRef, arXiv, and optional Wayback checks. On HTTP `429` or `503`, `ResilientLLMRouter` backs off using `Retry-After`, fails over from `MODEL_NAME` (`gemini-2.5-flash`) to `FALLBACK_MODEL` (`gemini-3.5-flash-lite`), serves stale cache on transient outages if `CACHE_STALE_WHILE_ERROR=true`, and degrades conservatively if quota runs out (you can see `MODEL_SWITCH` recovery in `traces/live-20261128-112552-164503.jsonl`).
 
 > **Privacy note:** Keyless Keenable `/public` logs queries and URLs server-side. Only test on synthetic notes like `sample_vault/`, not personal documents.
 
@@ -95,13 +95,19 @@ Copy `.env.example` to `.env` (already gitignored) if you want to run live:
 
 ## CLI Commands
 
-- `claimwatch run --vault <path> [--mock] [--quiet]` — Run one pass inside an isolated `workdir/<run_id>/vault` repo on branch `agent/heal-<run_id>`.
-- `claimwatch watch --vault <path> [--interval 30] [--mock] [--quiet]` — Poll `.md` files for changes on a timer until stopped.
+- `claimwatch run --vault <path> [--mock] [--quiet] [--frontmatter-keys source,url]` — Run one pass inside an isolated `workdir/<run_id>/vault` repo on branch `agent/heal-<run_id>`, writing atomic `run_state.json` checkpoints.
+- `claimwatch run --continue <run_id>` — Resume an interrupted run on the exact same `agent/heal-<run_id>` branch after `claimwatch resume`, refusing if pending file hashes, config, or prompt/firewall versions changed.
+- `claimwatch apply --run <id> [--yes | --interactive] [--only cit-1]` / `--undo <id>` — Human-only helper that diffs, backs up under `CLAIMWATCH_HOME`, and atomically writes approved `HEALED` links back to your vault (or restores backups).
+- `claimwatch watch --vault <path> [--interval 30] [--debounce 2.0] [--mock] [--quiet]` — Single-instance locked watcher (`msvcrt`/`fcntl`) with quiet debounce, swap/dotfile filtering, and failure backoff. See [docs/scheduling.md](docs/scheduling.md) for Task Scheduler and systemd units.
+- `claimwatch status` / `claimwatch resume` — Inspect `STOP.flag` latch + tamper-evident `.cache/control.jsonl` chain, or clear the latch when safe.
 - `claimwatch demo [--mock] [--quiet]` — Copy `sample_vault/`, drop in test notes mid-watch, and run 2 passes unattended.
-- `claimwatch kill [--token <tok>] [--port 8765]` — Stop a running pass via `POST /kill` or by dropping `STOP.flag`.
+- `claimwatch kill [--token <tok>] [--port 8765]` — Stop a running pass via `POST /kill` or atomic `STOP.flag`.
+- `claimwatch eval [--mock | --live]` — Measure verification precision, false-heal rate, and benign firewall over-blocking.
 - `claimwatch trap-test` — Run all 24 Trap Pack inputs and save results to `tests/trap_pack_results.{json,md}`.
 - `claimwatch redteam [--rounds 3] [--max-attacks 60] [--target-live] [--seed 42]` — Run the local sandboxed attacker against ClaimWatch and write `ATTACK_REPORT.md`.
-- `claimwatch replay <traces/FILE.jsonl>` — Print a readable timeline, hash-chain status, tier usage, and cost summary.
+- `claimwatch replay <traces/FILE.jsonl> [--reexecute]` — Print a readable timeline, hash-chain integrity, tier usage, and cost summary, or deterministically re-execute offline from cassette recordings.
+
+For `CW-XXXX` error codes and troubleshooting hints, see [docs/errors.md](docs/errors.md).
 
 ---
 
@@ -117,5 +123,6 @@ Copy `.env.example` to `.env` (already gitignored) if you want to run live:
 
 1. **Regex/NFKC firewall isn't magic:** Novel phrased injections without override patterns or hidden markup can get `PASSED` from `firewall.py`. The real safety boundary is structural: the LLM has **`tools=None`**, and Python code enforces the path jail, branch rules, and overlap check.
 2. **Code-gated review branches:** ClaimWatch never merges to `main` and never writes to your original folder. All edits sit on `agent/heal-<run_id>` with `<!-- was: old_url -->` comments and snapshots in `archive/`.
-3. **Polling watch:** `watch` hashes `.md` files on a timer instead of using OS filesystem hooks so it works identically on Windows, macOS, and Linux without extra native dependencies.
+3. **Polling watch with OS lock:** `watch` hashes watched files on a timer (skipping dot-folders and editor swap/temp/sync files) instead of using native FS watchers so behavior stays consistent across Windows, macOS, and Linux, protected by an OS advisory lockfile (`msvcrt`/`fcntl`).
+4. **Opt-in Wayback & incremental cache:** Dead-link lookup on archive.org (`ENABLE_WAYBACK_FALLBACK=false` by default, clamped `<= 5s`) keeps original URLs beside adjacent `([archived](...))` links, while `.cache/` caches verified claims by claim/URL/page hash + model/prompt/firewall versions and never caches degraded, error, or quarantined outcomes.
 4. **Conflict detection heuristic:** `detect_claim_conflicts()` catches numeric and negation contradictions on shared topics or URLs; it will miss purely paraphrased contradictions with no shared numbers or subject terms.

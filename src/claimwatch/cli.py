@@ -54,6 +54,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run", help="Run one verification pass on a vault.")
     p_run.add_argument("--vault", type=Path, default=Path("sample_vault"), help="Path to Markdown vault.")
+    p_run.add_argument(
+        "--continue",
+        dest="continue_run_id",
+        default="",
+        help="Resume an interrupted run ID on the same heal branch after clearing STOP.flag.",
+    )
     p_run.add_argument("--mock", action="store_true", help="Force deterministic mock mode ($0.00).")
     p_run.add_argument("--quiet", action="store_true", help="Disable live Rich dashboard.")
     p_run.add_argument(
@@ -61,10 +67,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also inspect non-Markdown sidecar files (.txt, .eml, .html, .json, .csv).",
     )
+    p_run.add_argument(
+        "--frontmatter-keys",
+        default="",
+        help="Comma-separated frontmatter keys whose URL values should be checked (e.g. source,url).",
+    )
 
     p_watch = sub.add_parser("watch", help="Watch a vault for changes or run on an interval.")
     p_watch.add_argument("--vault", type=Path, default=Path("sample_vault"), help="Path to Markdown vault.")
     p_watch.add_argument("--interval", type=int, default=30, help="Polling interval in seconds.")
+    p_watch.add_argument("--debounce", type=float, default=2.0, help="Quiet debounce window in seconds (default 2.0).")
     p_watch.add_argument("--max-cycles", type=int, default=None, help="Stop after N passes (optional).")
     p_watch.add_argument("--mock", action="store_true", help="Force deterministic mock mode ($0.00).")
     p_watch.add_argument("--quiet", action="store_true", help="Disable live Rich dashboard.")
@@ -72,6 +84,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--include-sidecars",
         action="store_true",
         help="Also inspect non-Markdown sidecar files (.txt, .eml, .html, .json, .csv).",
+    )
+    p_watch.add_argument(
+        "--frontmatter-keys",
+        default="",
+        help="Comma-separated frontmatter keys whose URL values should be checked (e.g. source,url).",
     )
 
     p_kill = sub.add_parser("kill", help="Trigger the kill switch via .cache/kill_server.json or STOP.flag.")
@@ -273,11 +290,14 @@ def _dispatch(args: argparse.Namespace) -> int:
                 "CW-3001",
                 f"Workspace is latched halted by {config.project_root / 'STOP.flag'}.",
             )
+        fm_keys = tuple(k.strip().lower() for k in args.frontmatter_keys.split(",") if k.strip())
         result = run_once(
             args.vault.resolve(),
             config,
             live_ui=not args.quiet,
             include_sidecars=args.include_sidecars,
+            continue_run_id=(args.continue_run_id.strip() or None),
+            frontmatter_keys=fm_keys,
         )
         print_run_summary(result)
         return 0
@@ -289,13 +309,16 @@ def _dispatch(args: argparse.Namespace) -> int:
                 "CW-3001",
                 f"Workspace is latched halted by {config.project_root / 'STOP.flag'}.",
             )
+        fm_keys = tuple(k.strip().lower() for k in args.frontmatter_keys.split(",") if k.strip())
         summary = watch_vault(
             args.vault.resolve(),
             config,
             interval_seconds=args.interval,
+            debounce_seconds=args.debounce,
             max_cycles=args.max_cycles,
             live_ui=not args.quiet,
             include_sidecars=args.include_sidecars,
+            frontmatter_keys=fm_keys,
         )
         print_watch_summary(summary)
         return 0

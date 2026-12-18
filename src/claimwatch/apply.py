@@ -247,11 +247,16 @@ def apply_run(
             old_url = str(ed.get("old_url") or "")
             new_url = str(ed.get("new_url") or "")
             edit_mode = str(ed.get("edit_mode") or "replace")
+            is_fm = str(ed.get("citation_kind") or "") == "frontmatter"
             before_step = working_text
             if edit_mode == "append_archived":
-                after_step, changed = add_archived_citation_link(working_text, old_url, new_url)
+                after_step, changed = add_archived_citation_link(
+                    working_text, old_url, new_url, allow_frontmatter=is_fm
+                )
             else:
-                after_step, changed = replace_citation_url(working_text, old_url, new_url)
+                after_step, changed = replace_citation_url(
+                    working_text, old_url, new_url, allow_frontmatter=is_fm
+                )
             if not changed:
                 continue
             working_text = after_step

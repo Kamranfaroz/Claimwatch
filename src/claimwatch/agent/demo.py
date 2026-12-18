@@ -52,6 +52,7 @@ def run_demo(
         interval_seconds=60,
         max_cycles=2,
         poll_step_seconds=0.1,
+        debounce_seconds=0.1,
         live_ui=live_ui,
         enable_http_kill=enable_http_kill,
         on_cycle_end=_drop_notes_after_cycle_1,

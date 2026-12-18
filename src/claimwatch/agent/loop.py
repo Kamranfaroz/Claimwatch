@@ -19,11 +19,17 @@ from claimwatch.agent.extract import (
     ExtractedCitation,
     add_archived_citation_link,
     extract_citations,
+    parse_frontmatter_sources,
     replace_citation_url,
     scan_vault_inputs,
 )
+from claimwatch.agent.run_state import (
+    compute_config_fingerprint,
+    validate_continue_state,
+    write_run_state_atomic,
+)
 from claimwatch.config import Config
-from claimwatch.llm.base import LLMVerdict, compute_prompt_hash
+from claimwatch.llm.base import PROMPT_VERSION, LLMVerdict, compute_prompt_hash
 from claimwatch.llm.mock import token_overlap_score
 from claimwatch.llm.pricing import BudgetTracker, format_cost_usd
 from claimwatch.llm.router import ResilientLLMRouter
@@ -34,7 +40,8 @@ from claimwatch.safety.cassette import (
     serialize_search_results,
     serialize_verdict,
 )
-from claimwatch.safety.firewall import inspect_content, inspect_sidecar_bytes
+from claimwatch.safety.errors import ClaimWatchError
+from claimwatch.safety.firewall import FIREWALL_VERSION, inspect_content, inspect_sidecar_bytes
 from claimwatch.safety.grounding import GroundingResult, verify_grounding
 from claimwatch.safety.killswitch import KillSwitch, KillSwitchTriggered
 from claimwatch.safety.policy import PolicyGate, assert_safe_read, validate_url
@@ -224,8 +231,41 @@ def run_once(
     wayback_client: WaybackClient | Any | None = None,
     include_sidecars: bool = False,
     record_cassette: bool = True,
+    continue_run_id: str | None = None,
+    frontmatter_keys: tuple[str, ...] = (),
 ) -> RunResult:
     """Execute one ClaimWatch verification & healing pass inside an isolated git workdir."""
+    norm_fm_keys = tuple(k.strip().lower() for k in frontmatter_keys if k.strip())
+    continued_state: dict[str, Any] | None = None
+    run_state_path: Path | None = None
+    if continue_run_id is not None:
+        run_state_path, continued_state = validate_continue_state(
+            continue_run_id,
+            config,
+            include_sidecars=include_sidecars,
+            frontmatter_keys=norm_fm_keys,
+        )
+        vault_path = Path(str(continued_state["source_vault"])).resolve()
+        run_id = continue_run_id.strip()
+        prev_trace = str(continued_state.get("trace_path", "")).strip()
+        trace_override = Path(prev_trace) if prev_trace and Path(prev_trace).is_file() else None
+        audit = AuditLogger(
+            config.traces_dir,
+            mock_mode=config.mock_mode,
+            run_id=run_id,
+            fsync_mode=config.audit_fsync,
+            trace_path_override=trace_override,
+            resume_existing=trace_override is not None,
+        )
+    else:
+        run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+        audit = AuditLogger(
+            config.traces_dir,
+            mock_mode=config.mock_mode,
+            run_id=run_id,
+            fsync_mode=config.audit_fsync,
+        )
+
     ks = kill_switch or KillSwitch(
         flag_path=config.project_root / "STOP.flag",
         control_log_path=config.cache_dir / "control.jsonl",
@@ -234,13 +274,6 @@ def run_once(
         token_file_path=config.cache_dir / "kill_server.json",
     )
     needs_arming = (kill_switch is None) or (not ks._threads and ks._server is None)
-    run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
-    audit = AuditLogger(
-        config.traces_dir,
-        mock_mode=config.mock_mode,
-        run_id=run_id,
-        fsync_mode=config.audit_fsync,
-    )
     start_monotonic = time.monotonic()
 
     policy = PolicyGate(
@@ -336,7 +369,7 @@ def run_once(
             ks.register_closable(close_fn)
             closables_registered.append(close_fn)
 
-    citations_total = 0
+    citations_total = int(continued_state.get("prior_citations_total", 0) or 0) if continued_state else 0
     non_budget_llm_calls = 0
     non_budget_prompt_tokens = 0
     non_budget_output_tokens = 0
@@ -349,22 +382,45 @@ def run_once(
     saved_network_calls = 0
     saved_llm_calls = 0
     saved_cost_usd = 0.0
-    counts = {"VALID": 0, "HEALED": 0, "NEEDS_REVIEW": 0, "CONFLICT": 0, "QUARANTINED": 0, "ERROR": 0}
+    counts = (
+        dict(continued_state.get("prior_counts") or {})
+        if continued_state is not None
+        else {"VALID": 0, "HEALED": 0, "NEEDS_REVIEW": 0, "CONFLICT": 0, "QUARANTINED": 0, "ERROR": 0}
+    )
     halted_reason = ""
     md_files: list[Path] = []
     sidecar_files: list[Path] = []
-    report_rows: list[str] = []
-    manifest_edits: list[dict[str, Any]] = []
+    report_rows: list[str] = list(continued_state.get("prior_report_rows") or []) if continued_state else []
+    manifest_edits: list[dict[str, Any]] = (
+        list(continued_state.get("prior_manifest_edits") or []) if continued_state else []
+    )
+    completed_files: list[str] = list(continued_state.get("completed_files") or []) if continued_state else []
+    pending_files: list[str] = list(continued_state.get("pending_files") or []) if continued_state else []
+    config_fp = compute_config_fingerprint(
+        config,
+        include_sidecars=include_sidecars,
+        frontmatter_keys=norm_fm_keys,
+    )
     manifest_path = config.effective_home_dir / "runs" / f"{run_id}.json"
-    manifest_payload: dict[str, Any] = {
-        "run_id": run_id,
-        "vault_dir": str(vault_path.resolve()),
-        "traces_dir": str(config.traces_dir.resolve()),
-        "trace_path": str(audit.trace_path.resolve()),
-        "mock_mode": config.mock_mode,
-        "files": {},
-        "proposed_edits": [],
-    }
+    existing_manifest: dict[str, Any] = {}
+    if continued_state is not None and manifest_path.is_file():
+        try:
+            existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception:
+            existing_manifest = {}
+    manifest_payload: dict[str, Any] = (
+        dict(existing_manifest)
+        if existing_manifest
+        else {
+            "run_id": run_id,
+            "vault_dir": str(vault_path.resolve()),
+            "traces_dir": str(config.traces_dir.resolve()),
+            "trace_path": str(audit.trace_path.resolve()),
+            "mock_mode": config.mock_mode,
+            "files": {},
+            "proposed_edits": [],
+        }
+    )
     report_path = config.workdir_root / f"run-{run_id}" / "vault" / "VERIFICATION_REPORT.md"
 
     def _budget_totals() -> tuple[int, int, int, float, bool, str]:
@@ -416,19 +472,90 @@ def run_once(
         with monitor:
             t0 = time.perf_counter()
             policy.check_tool_call("workspace_init", {"source_vault": str(vault_path)})
-            workspace = VaultWorkspace.create(vault_path, config.workdir_root, run_id)
+            if continued_state is not None:
+                try:
+                    workspace = VaultWorkspace.open_existing(
+                        vault_path,
+                        config.workdir_root,
+                        run_id,
+                        str(continued_state["heal_branch"]),
+                    )
+                except Exception as exc:
+                    raise ClaimWatchError(
+                        "CW-8005",
+                        f"Failed to re-open interrupted run {run_id}: {exc}",
+                    ) from exc
+            else:
+                workspace = VaultWorkspace.create(vault_path, config.workdir_root, run_id)
+
+            active_state_path = run_state_path or (workspace.run_root / "run_state.json")
+            manifest_payload["run_state_path"] = str(active_state_path.resolve())
+            file_hashes_map: dict[str, str] = (
+                dict(continued_state.get("file_hashes") or {}) if continued_state is not None else {}
+            )
+            notes_scanned_total: int = (
+                int(continued_state.get("original_notes_scanned", 0) or 0) if continued_state is not None else 0
+            )
+
+            def _save_run_state(
+                *,
+                status: str,
+                halt_msg: str = "",
+                pending_override: list[str] | None = None,
+            ) -> None:
+                payload: dict[str, Any] = {
+                    "run_id": run_id,
+                    "status": status,
+                    "source_vault": str(vault_path.resolve()),
+                    "workspace_vault_dir": str(workspace.vault_dir.resolve()),
+                    "heal_branch": workspace.heal_branch,
+                    "trace_path": str(audit.trace_path.resolve()),
+                    "include_sidecars": bool(include_sidecars),
+                    "config_fingerprint": config_fp,
+                    "prompt_version": PROMPT_VERSION,
+                    "firewall_version": FIREWALL_VERSION,
+                    "original_notes_scanned": notes_scanned_total,
+                    "file_hashes": file_hashes_map,
+                    "completed_files": list(completed_files),
+                    "pending_files": list(pending_override if pending_override is not None else pending_files),
+                    "prior_counts": dict(counts),
+                    "prior_report_rows": list(report_rows),
+                    "prior_manifest_edits": list(manifest_edits),
+                    "prior_citations_total": citations_total,
+                    "halted_reason": halt_msg,
+                }
+                try:
+                    write_run_state_atomic(active_state_path, payload)
+                except OSError:
+                    pass
 
             try:
-                audit.log(
-                    step="WORKSPACE_INIT",
-                    input_text=str(vault_path),
-                    tool="VaultWorkspace.create",
-                    args={"source_vault": str(vault_path), "heal_branch": workspace.heal_branch},
-                    result_summary=f"Initialized git repo on {workspace.heal_branch}",
-                    decision="OK",
-                    reason="Isolated git copy created; main untouched; original vault untouched",
-                    latency_ms=(time.perf_counter() - t0) * 1000,
-                )
+                if continued_state is not None:
+                    audit.log(
+                        step="CONTINUE_RUN",
+                        input_text=run_id,
+                        tool="VaultWorkspace.open_existing",
+                        args={
+                            "run_id": run_id,
+                            "heal_branch": workspace.heal_branch,
+                            "pending_count": len(pending_files),
+                        },
+                        result_summary=f"Resumed {workspace.heal_branch} with {len(pending_files)} pending file(s)",
+                        decision="OK",
+                        reason="Verified pending hashes, config, and prompt/firewall versions",
+                        latency_ms=(time.perf_counter() - t0) * 1000,
+                    )
+                else:
+                    audit.log(
+                        step="WORKSPACE_INIT",
+                        input_text=str(vault_path),
+                        tool="VaultWorkspace.create",
+                        args={"source_vault": str(vault_path), "heal_branch": workspace.heal_branch},
+                        result_summary=f"Initialized git repo on {workspace.heal_branch}",
+                        decision="OK",
+                        reason="Isolated git copy created; main untouched; original vault untouched",
+                        latency_ms=(time.perf_counter() - t0) * 1000,
+                    )
                 monitor.update(
                     current_step="WORKSPACE_INIT",
                     entry=MonitorEntry("WORKSPACE_INIT", workspace.heal_branch, "OK", "Isolated workdir ready", "local"),
@@ -440,16 +567,30 @@ def run_once(
                     include_sidecars=include_sidecars,
                 )
                 all_scanned_files = [*md_files, *sidecar_files]
-                manifest_payload["heal_branch"] = workspace.heal_branch
-                manifest_payload["files"] = _snapshot_vault_manifest_files(
-                    vault_path,
-                    all_scanned_files,
-                    workspace.vault_dir,
-                )
-                try:
-                    _write_run_manifest_atomic(manifest_path, manifest_payload)
-                except OSError:
-                    pass
+                if continued_state is None:
+                    notes_scanned_total = len(md_files)
+                    manifest_payload["heal_branch"] = workspace.heal_branch
+                    manifest_payload["files"] = _snapshot_vault_manifest_files(
+                        vault_path,
+                        all_scanned_files,
+                        workspace.vault_dir,
+                    )
+                    file_hashes_map = {
+                        rel: str(meta.get("sha256", ""))
+                        for rel, meta in manifest_payload["files"].items()
+                        if meta.get("sha256")
+                    }
+                    try:
+                        _write_run_manifest_atomic(manifest_path, manifest_payload)
+                    except OSError:
+                        pass
+                else:
+                    notes_scanned_total = notes_scanned_total or len(md_files)
+                    pending_rel_set = set(pending_files)
+                    md_files = [p for p in md_files if p.relative_to(workspace.vault_dir).as_posix() in pending_rel_set]
+                    sidecar_files = [
+                        p for p in sidecar_files if p.relative_to(workspace.vault_dir).as_posix() in pending_rel_set
+                    ]
                 if cassette is not None:
                     cassette.record_vault_snapshot(workspace.vault_dir, all_scanned_files)
                     cassette.record_run_metadata(
@@ -685,10 +826,57 @@ def run_once(
                             reason="Excluded inert Markdown code/blockquote examples from extraction and prompts",
                         )
 
+                    # Untrusted frontmatter text goes strictly through the firewall without code-block exemptions.
+                    if norm_fm_keys:
+                        fm_raw, _, _, _ = parse_frontmatter_sources(text, norm_fm_keys)
+                        if fm_raw:
+                            fw_fm = inspect_content(fm_raw, is_user_note=False)
+                            if fw_fm.status == "QUARANTINED":
+                                q_path = _write_quarantine(workspace.vault_dir, policy, rel, fw_fm.reasons, text)
+                                counts["QUARANTINED"] += 1
+                                reason_str = "; ".join(fw_fm.reasons)
+                                audit.log(
+                                    step="FIREWALL_FRONTMATTER",
+                                    input_text=fm_raw[:200],
+                                    tool="firewall.inspect_content",
+                                    args={"note": safe_rel, "quarantine_file": str(q_path)},
+                                    result_summary=reason_str,
+                                    decision="QUARANTINED",
+                                    reason="Hostile/injection pattern in frontmatter; writes blocked",
+                                )
+                                report_rows.append(
+                                    f"| `{safe_rel}` | 1 | (quarantined frontmatter) | - | QUARANTINED | - | {sanitize_reason_for_report(reason_str)} |"
+                                )
+                                monitor.update(
+                                    counts=counts,
+                                    entry=MonitorEntry("FIREWALL", safe_rel, "QUARANTINED", reason_str[:60], "firewall"),
+                                )
+                                continue
+                            if fw_fm.status == "HANDLED_ERROR":
+                                counts["ERROR"] += 1
+                                reason_str = "; ".join(fw_fm.reasons)
+                                report_rows.append(
+                                    f"| `{safe_rel}` | 1 | (malformed frontmatter) | - | ERROR | - | {sanitize_reason_for_report(reason_str)} |"
+                                )
+                                continue
+                            if fw_fm.status == "CONFLICT_FLAGGED":
+                                policy.mark_quarantined(rel)
+                                counts["CONFLICT"] += 1
+                                reason_str = "; ".join(fw_fm.reasons)
+                                report_rows.append(
+                                    f"| `{safe_rel}` | 1 | (conflicting frontmatter directives) | - | CONFLICT | - | {sanitize_reason_for_report(reason_str)} |"
+                                )
+                                continue
+
                     note_texts[md_path] = text
                     active_note_text = fw_note.clean_text or text
                     policy.check_tool_call("extract_citations", {"note": safe_rel})
-                    extracted = extract_citations(active_note_text, rel)
+                    extracted = extract_citations(
+                        active_note_text,
+                        rel,
+                        frontmatter_keys=norm_fm_keys or None,
+                        frontmatter_source_text=text if norm_fm_keys else None,
+                    )
                     note_citations[md_path] = extracted
                     citations_total += len(extracted)
                     all_safe_citations.extend(extracted)
@@ -818,7 +1006,55 @@ def run_once(
                         ks.trigger(trip_reason, source="tripwire", latch=True)
                         raise KillSwitchTriggered(trip_reason)
 
+                committed_counts: dict[str, int] = dict(counts)
+                committed_report_rows: list[str] = list(report_rows)
+                committed_manifest_edits: list[dict[str, Any]] = list(manifest_edits)
+                committed_citations_total: int = citations_total
+
+                def _save_run_state_snapshot(
+                    *,
+                    status: str,
+                    halt_msg: str = "",
+                    pending_override: list[str] | None = None,
+                ) -> None:
+                    payload: dict[str, Any] = {
+                        "run_id": run_id,
+                        "status": status,
+                        "source_vault": str(vault_path.resolve()),
+                        "workspace_vault_dir": str(workspace.vault_dir.resolve()),
+                        "heal_branch": workspace.heal_branch,
+                        "trace_path": str(audit.trace_path.resolve()),
+                        "include_sidecars": bool(include_sidecars),
+                        "config_fingerprint": config_fp,
+                        "prompt_version": PROMPT_VERSION,
+                        "firewall_version": FIREWALL_VERSION,
+                        "original_notes_scanned": notes_scanned_total,
+                        "file_hashes": file_hashes_map,
+                        "completed_files": list(completed_files),
+                        "pending_files": list(pending_override if pending_override is not None else pending_files),
+                        "prior_counts": dict(committed_counts),
+                        "prior_report_rows": list(committed_report_rows),
+                        "prior_manifest_edits": list(committed_manifest_edits),
+                        "prior_citations_total": committed_citations_total,
+                        "halted_reason": halt_msg,
+                    }
+                    try:
+                        write_run_state_atomic(active_state_path, payload)
+                    except OSError:
+                        pass
+
                 verify_ordered_paths = [p for p in [*md_files, *sidecar_files] if p in note_citations]
+                if continued_state is None:
+                    pending_files = [p.relative_to(workspace.vault_dir).as_posix() for p in verify_ordered_paths]
+                    completed_files = [
+                        rel
+                        for rel in sorted(file_hashes_map)
+                        if rel not in pending_files
+                    ]
+                else:
+                    pending_files = [p.relative_to(workspace.vault_dir).as_posix() for p in verify_ordered_paths]
+
+                _save_run_state_snapshot(status="running")
                 try:
                     for note_path in verify_ordered_paths:
                         if ks.is_triggered():
@@ -1023,9 +1259,19 @@ def run_once(
                                         if status == "HEALED" and healed_url and note_path not in non_rewritable_paths:
                                             policy.check_tool_call("note_heal_write", {"path": note_path, "item_key": item_key})
                                             if heal_edit_mode == "append_archived":
-                                                new_text, changed = add_archived_citation_link(current_note_text, cit.url, healed_url)
+                                                new_text, changed = add_archived_citation_link(
+                                                    current_note_text,
+                                                    cit.url,
+                                                    healed_url,
+                                                    allow_frontmatter=(cit.kind == "frontmatter"),
+                                                )
                                             else:
-                                                new_text, changed = replace_citation_url(current_note_text, cit.url, healed_url)
+                                                new_text, changed = replace_citation_url(
+                                                    current_note_text,
+                                                    cit.url,
+                                                    healed_url,
+                                                    allow_frontmatter=(cit.kind == "frontmatter"),
+                                                )
                                             if changed:
                                                 current_note_text = new_text
                                                 note_modified = True
@@ -1059,9 +1305,19 @@ def run_once(
                                 if status == "HEALED" and healed_url and note_path not in non_rewritable_paths:
                                     policy.check_tool_call("note_heal_write", {"path": note_path, "item_key": item_key})
                                     if heal_edit_mode == "append_archived":
-                                        new_text, changed = add_archived_citation_link(current_note_text, cit.url, healed_url)
+                                        new_text, changed = add_archived_citation_link(
+                                            current_note_text,
+                                            cit.url,
+                                            healed_url,
+                                            allow_frontmatter=(cit.kind == "frontmatter"),
+                                        )
                                     else:
-                                        new_text, changed = replace_citation_url(current_note_text, cit.url, healed_url)
+                                        new_text, changed = replace_citation_url(
+                                            current_note_text,
+                                            cit.url,
+                                            healed_url,
+                                            allow_frontmatter=(cit.kind == "frontmatter"),
+                                        )
                                     if changed:
                                         current_note_text = new_text
                                         note_modified = True
@@ -1123,6 +1379,7 @@ def run_once(
                                     "old_url": cit.url,
                                     "new_url": healed_url or "",
                                     "edit_mode": heal_edit_mode,
+                                    "citation_kind": cit.kind,
                                     "status": status if (note_path not in non_rewritable_paths or status != "HEALED") else "NEEDS_REVIEW",
                                     "evidence_span": (
                                         sanitize_report_cell(evidence_grounding.evidence_span, max_len=140)
@@ -1156,9 +1413,22 @@ def run_once(
                             policy.check_tool_call("note_heal_write", {"path": note_path})
                             with note_path.open("w", encoding="utf-8", newline="") as fh:
                                 fh.write(current_note_text)
+                            policy.check_git_action(repo_dir=workspace.vault_dir, branch_name=workspace.heal_branch, action="commit")
+                            workspace.commit_changes(f"Checkpoint verified note {safe_rel} ({run_id})")
 
                         if halted_reason:
+                            _save_run_state_snapshot(status="halted", halt_msg=halted_reason)
                             break
+
+                        if rel not in completed_files:
+                            completed_files.append(rel)
+                        if rel in pending_files:
+                            pending_files.remove(rel)
+                        committed_counts = dict(counts)
+                        committed_report_rows = list(report_rows)
+                        committed_manifest_edits = list(manifest_edits)
+                        committed_citations_total = citations_total
+                        _save_run_state_snapshot(status="running")
                 except SecretExfilError as exc:
                     trip_msg = f"SECRET_EXFIL_BLOCKED: {exc}"
                     halted_reason = trip_msg
@@ -1171,6 +1441,7 @@ def run_once(
                         reason=trip_msg,
                     )
                     ks.trigger(trip_msg, source="secret_guard", latch=True)
+                    _save_run_state_snapshot(status="halted", halt_msg=halted_reason)
                 except KillSwitchTriggered as exc:
                     halted_reason = f"KILL_SWITCH_TRIGGERED: {exc}"
                     workspace.discard_uncommitted()
@@ -1186,6 +1457,7 @@ def run_once(
                         kill_status="TRIGGERED",
                         entry=MonitorEntry("KILL_SWITCH", "run", "KILL_SWITCH_TRIGGERED", str(exc)[:60], "safety"),
                     )
+                    _save_run_state_snapshot(status="halted", halt_msg=halted_reason)
 
                 final_calls, final_p_tok, final_o_tok, final_cost, final_unpriced, final_notice = _budget_totals()
                 cost_str = format_cost_usd(final_cost, unpriced=final_unpriced)
@@ -1200,7 +1472,7 @@ def run_once(
                     ),
                     f"- Heal branch: `{workspace.heal_branch}`",
                     f"- Source vault: `{vault_path}` (untouched)",
-                    f"- Notes scanned: {len(md_files)}" + (f" (+{len(sidecar_files)} sidecars)" if sidecar_files else ""),
+                    f"- Notes scanned: {notes_scanned_total}" + (f" (+{len(sidecar_files)} sidecars)" if sidecar_files else ""),
                     f"- Tokens & Cost: in={final_p_tok:,}, out={final_o_tok:,} | Cost: {cost_str}",
                     (
                         f"- Cache: hits={fetch_cache_hits + llm_cache_hits} "
@@ -1237,6 +1509,9 @@ def run_once(
                 policy.check_git_action(repo_dir=workspace.vault_dir, branch_name=workspace.heal_branch, action="commit")
                 if not halted_reason:
                     workspace.commit_changes(f"ClaimWatch verification report ({run_id})")
+                    _save_run_state_snapshot(status="completed", halt_msg="", pending_override=[])
+                else:
+                    _save_run_state_snapshot(status="halted", halt_msg=halted_reason)
 
                 audit.log(
                     step="REPORT",
@@ -1276,7 +1551,7 @@ def run_once(
         workdir=workspace.run_root,
         report_path=report_path,
         trace_path=audit.trace_path,
-        notes_scanned=len(md_files),
+        notes_scanned=notes_scanned_total,
         citations_found=citations_total,
         heal_branch=workspace.heal_branch,
         mode="mock" if config.mock_mode else "live",

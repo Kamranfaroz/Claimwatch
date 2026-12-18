@@ -4,6 +4,17 @@ All notable changes to Claimwatch are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
+### Added (P4e - Optional frontmatter source extraction)
+- Optional `--frontmatter-keys source,url` flag on `claimwatch run` and `claimwatch watch` parsed with a minimal stdlib `key: value` helper (`parse_frontmatter_sources` in `src/claimwatch/agent/extract.py`, no YAML dependency), treating frontmatter strictly as untrusted text via `inspect_content(..., is_user_note=False)` and supporting safe `HEALED` updates in `loop.py` and `apply.py` (`tests/test_p4e_frontmatter.py`).
+
+### Added (P4d - Watch locking, robustness & run --continue)
+- Cross-platform single-instance watch lock (`WatchInstanceLock` in `src/claimwatch/safety/watch_lock.py` using stdlib `msvcrt` on Windows and `fcntl` on POSIX, plus `OpenProcess`/`os.kill` stale-PID recovery) rejecting concurrent watchers on the same vault with `CW-3004`.
+- Hardened `watch_vault` (`src/claimwatch/agent/watch.py`, CLI `--debounce`) with ~2s quiet debounce, change batching, rename detection, editor temp/swap/sync/dot-folder filtering (`is_ignored_watch_path` in `src/claimwatch/agent/extract.py`), exponential backoff after transient errors, and clean shutdown.
+- Atomic `run_state.json` checkpointing (`src/claimwatch/agent/run_state.py`) and `claimwatch run --continue <run_id>` resuming interrupted runs on the same `agent/heal-<run_id>` branch only after clearing `STOP.flag` (`CW-3001`) and validating matching config/prompt/firewall versions and unchanged pending-file hashes (`CW-8001`..`CW-8005` in `docs/errors.md`).
+- Unattended scheduling guide for Windows Task Scheduler and Linux systemd (`docs/scheduling.md`) plus P4d test suite (`tests/test_p4d_watch_and_continue.py`).
+
 ### Added (v0.3.0 P4c - Incremental verification cache)
 - Composite verification cache key (`compute_verification_cache_key` in `src/claimwatch/llm/base.py`) binding SHA-256 of the claim, `canonicalize_cache_url(url)`, SHA-256 of the clean page content, verifier model name, `PROMPT_VERSION`, and `FIREWALL_VERSION` (`src/claimwatch/safety/firewall.py`). Any model/prompt/firewall version bump automatically invalidates stale verdicts.
 - Upgraded `DiskLLMCache` and `DiskWebCache` (`src/claimwatch/tools/rate_limit.py`) with configurable TTLs (`VERIFY_CACHE_TTL_SECONDS=604800`, shorter `DEAD_LINK_CACHE_TTL_SECONDS=86400`), stale-while-error fallback (`CACHE_STALE_WHILE_ERROR=true`), and explicit exclusion of degraded, error, or quarantined verdicts from caching.

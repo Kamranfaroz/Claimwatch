@@ -89,6 +89,12 @@ ERROR_CATALOG: tuple[ErrorSpec, ...] = (
         hint="Check repeated uncached calls or consecutive errors in traces; reset latch via `claimwatch resume`.",
     ),
     ErrorSpec(
+        code="CW-3004",
+        title="Another watch instance holds the workspace lock",
+        category="control",
+        hint="Stop the running `claimwatch watch` process first or wait for it to exit cleanly.",
+    ),
+    ErrorSpec(
         code="CW-4001",
         title="LLM call or cost budget exceeded",
         category="budget",
@@ -141,6 +147,36 @@ ERROR_CATALOG: tuple[ErrorSpec, ...] = (
         title="No backup found to undo run apply",
         category="apply",
         hint="Only runs where `claimwatch apply --yes` wrote backups under `CLAIMWATCH_HOME/backups/` can be undone.",
+    ),
+    ErrorSpec(
+        code="CW-8001",
+        title="Run state not found for --continue",
+        category="resume",
+        hint="Verify `run_state.json` exists for that run ID inside `workdir/` or `CLAIMWATCH_HOME/runs/`.",
+    ),
+    ErrorSpec(
+        code="CW-8002",
+        title="Run already completed; nothing pending to continue",
+        category="resume",
+        hint="Start a new `claimwatch run` pass instead of passing `--continue` on a finished run.",
+    ),
+    ErrorSpec(
+        code="CW-8003",
+        title="Configuration, prompt, or firewall version changed since interrupted run",
+        category="resume",
+        hint="Start a fresh `claimwatch run` instead of `--continue` so verdicts stay consistent.",
+    ),
+    ErrorSpec(
+        code="CW-8004",
+        title="Pending vault file missing or modified since interrupted run",
+        category="resume",
+        hint="Start a fresh `claimwatch run` on the updated vault rather than continuing a stale run.",
+    ),
+    ErrorSpec(
+        code="CW-8005",
+        title="Interrupted run workdir or heal branch unavailable",
+        category="resume",
+        hint="Check that `workdir/<run_id>/vault` and its `agent/heal-<run_id>` branch are intact, or start a new run.",
     ),
     ErrorSpec(
         code="CW-9000",

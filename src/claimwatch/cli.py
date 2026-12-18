@@ -35,6 +35,7 @@ from claimwatch.safety.errors import (
 )
 from claimwatch.safety.killswitch import KillSwitchTriggered
 from claimwatch.safety.policy import PolicyViolation
+from claimwatch.safety.sanitize import strip_terminal_controls
 from claimwatch.safety.tripwires import SecretExfilError
 from claimwatch.ui.monitor import (
     console,
@@ -335,7 +336,7 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "replay":
         if args.reexecute:
             return _replay_reexecute(args.trace_file.resolve(), args.vault)
-        print(format_trace_timeline(args.trace_file))
+        print(strip_terminal_controls(format_trace_timeline(args.trace_file)))
         return 0
 
     if args.command == "kill":
@@ -363,17 +364,21 @@ def _dispatch(args: argparse.Namespace) -> int:
 
     if args.command == "status":
         st = get_workspace_status(args.workspace)
-        console.print(f"[bold]Workspace Status:[/bold] {st['workspace']}")
+        console.print(f"[bold]Workspace Status:[/bold] {safe_rich_text(st['workspace'])}")
         console.print(f"Latched (STOP.flag): {'YES' if st['latched'] else 'NO'}")
         if st["stop_flag"]:
             sf = st["stop_flag"]
+            reason_clean = scrub_secrets_and_queries(str(sf.get("reason", "")))
             console.print(
-                f"Latch details: source={sf.get('source', '')} reason={scrub_secrets_and_queries(str(sf.get('reason', '')))}"
+                f"Latch details: source={safe_rich_text(sf.get('source', ''))} reason={safe_rich_text(reason_clean)}"
             )
-        console.print(f"Control ledger: {st['control_chain_status']}")
+        console.print(f"Control ledger: {safe_rich_text(st['control_chain_status'])}")
         if st["listener"]:
             lst = st["listener"]
-            console.print(f"Active listener: host={lst.get('host')} port={lst.get('port')} pid={lst.get('pid')}")
+            console.print(
+                f"Active listener: host={safe_rich_text(lst.get('host'))} "
+                f"port={safe_rich_text(lst.get('port'))} pid={safe_rich_text(lst.get('pid'))}"
+            )
         return 0
 
     if args.command == "resume":
@@ -406,7 +411,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         def _prompt_confirm(diffs: list[CitationDiff]) -> bool:
             for d in diffs:
                 console.print(f"[bold]{safe_rich_text(d.citation_id)}[/bold] {safe_rich_text(d.rel_path)}:{d.line_number}")
-                print(d.diff_text)
+                print(strip_terminal_controls(d.diff_text))
             ans = input(f"Apply {len(diffs)} healed citation(s) to real vault? [y/N]: ").strip().lower()
             return ans in {"y", "yes"}
 
@@ -427,7 +432,7 @@ def _dispatch(args: argparse.Namespace) -> int:
                     f"[bold]{safe_rich_text(d.citation_id)}[/bold] {safe_rich_text(d.rel_path)}:{d.line_number} "
                     f"({safe_rich_text(d.old_url)} -> {safe_rich_text(d.new_url)})"
                 )
-                print(d.diff_text)
+                print(strip_terminal_controls(d.diff_text))
         if res_apply.applied:
             console.print(
                 f"[green]Applied {len(res_apply.diffs)} healed edit(s) across {len(res_apply.files_modified)} file(s).[/green] "

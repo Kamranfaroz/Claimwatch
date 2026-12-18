@@ -9,6 +9,7 @@ from pathlib import Path
 from claimwatch.agent.loop import RunResult
 from claimwatch.agent.watch import WatchSummary, watch_vault
 from claimwatch.config import Config, resolve_sample_vault_dir
+from claimwatch.tools.vault_git import _ignore_vault_copy_entries
 
 DEMO_HEAL_AND_CONFLICT_NOTE = """# Incoming Research Digest
 
@@ -39,7 +40,7 @@ def run_demo(
     demo_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     demo_vault = (config.workdir_root / f"demo-vault-{demo_id}").resolve()
     demo_vault.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(src, demo_vault, dirs_exist_ok=True)
+    shutil.copytree(src, demo_vault, dirs_exist_ok=True, ignore=_ignore_vault_copy_entries)
 
     def _drop_notes_after_cycle_1(cycle: int, _res: RunResult) -> None:
         if cycle == 1:

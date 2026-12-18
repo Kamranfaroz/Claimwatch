@@ -96,8 +96,21 @@ def _scan_inline_code(
     blank_line_indices = {idx for idx, li in enumerate(lines) if not li.body.strip()}
 
     spans: list[MarkdownSpan] = []
-    i = 0
     n = len(text)
+    # Pre-index the last backtick-run position per length so unclosed runs fail in O(1).
+    last_run_by_len: dict[int, int] = {}
+    scan_i = 0
+    while scan_i < n:
+        if text[scan_i] == "`":
+            rlen = 0
+            while scan_i + rlen < n and text[scan_i + rlen] == "`":
+                rlen += 1
+            last_run_by_len[rlen] = scan_i
+            scan_i += rlen
+        else:
+            scan_i += 1
+
+    i = 0
     while i < n:
         if text[i] != "`" or _overlaps_any(i, i + 1, blocked_ranges):
             i += 1
@@ -106,6 +119,9 @@ def _scan_inline_code(
         tick_len = 0
         while i + tick_len < n and text[i + tick_len] == "`":
             tick_len += 1
+        if last_run_by_len.get(tick_len, -1) <= i:
+            i += tick_len
+            continue
 
         open_line_idx = line_idx_by_offset[i] if i < len(line_idx_by_offset) else 0
         j = i + tick_len

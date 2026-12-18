@@ -86,6 +86,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository for git context
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Download build artifacts
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
@@ -95,8 +98,11 @@ jobs:
       - name: Publish GitHub Release from CHANGELOG
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
           gh release create "$TAG_NAME" dist/*.whl dist/*.tar.gz dist/sbom.cdx.json \
+            --repo "$GH_REPO" \
+            --verify-tag \
             --title "ClaimWatch $TAG_NAME" \
             --notes-file dist/RELEASE_NOTES.md

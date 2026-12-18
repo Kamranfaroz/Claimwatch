@@ -21,7 +21,7 @@ def get_version() -> str:
     try:
         return importlib.metadata.version("claimwatch")
     except importlib.metadata.PackageNotFoundError:
-        return "0.4.1"
+        return "0.4.2"
 
 
 __version__ = get_version()

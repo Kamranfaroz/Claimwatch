@@ -4,6 +4,11 @@ All notable changes to Claimwatch are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-18
+
+### Fixed
+- Added repository checkout and explicit `--repo` / `--verify-tag` flags to the `github-release` job in `.github/workflows/release.yml` so `gh release create` runs inside a valid `.git` context.
+
 ## [0.4.1] - 2026-12-18
 
 ### Fixed
